@@ -16,6 +16,17 @@ stop at an overall deadline, so one run fits CheckMK's 60 s service check timeou
 
 With --spool DIR the (fixed-up) summary is also written to DIR/<host>.json for the exporter
 that sends the analytics "meta" documents.
+
+OSG testpoints (container image with the "metadata" feature) serve /osg/testpoint.json
+(schema osg-testpoint/1), a static file whose "summary" block has the toolkit summary's
+fields with correct values. When it answers, it is used as the summary and the slow, partly
+wrong toolkit summary is not fetched; the rest of the file goes to <<<perfsonar_testpoint>>>.
+
+Address: the first IPv4 address when its HTTPS port accepts a connection, else the first IPv6
+address that does (hosts whose IPv4 path is filtered), else the IPv4 address (or the name).
+
+Exporters that answer 403 are restricted by the site's allow-list; their sections say so
+("restricted": true) so the checks can report that instead of "not available".
 """
 import argparse
 import concurrent.futures
@@ -37,6 +48,10 @@ except Exception:  # pragma: no cover
     pass
 
 SUMMARY_PATH = "/toolkit/services/host.cgi?method=get_summary"
+TESTPOINT_PATH = "/osg/testpoint.json"       # OSG testpoint image, HTTPS only, static file
+TESTPOINT_SCHEMA = "osg-testpoint/1"
+TESTPOINT_TIMEOUT = 10
+PROBE_TIMEOUT = 5    # seconds for the TCP connect that picks the address family
 EXPORTER_PATH = "/perfsonar_host_exporter/"   # perfsonar-host-metrics, perfSONAR 5.1+, HTTPS only
 # The exporter runs `pscheduler metrics` on the host for each request; where that hangs it answers 504
 # only after 60 s (QMUL, TRIUMF, Nov 2026) while the pScheduler API answers in < 1 s. A healthy exporter
@@ -54,12 +69,45 @@ CONNECT_TIMEOUT = 15  # seconds to connect, TLS handshake included (urllib3 appl
 PSCHEDULER_STATES = ("pending", "running", "overdue", "missed", "failed", "nonstart", "finished")
 
 
-def target(host):
-    """The address to connect to: the first IPv4 address, else the host name."""
+def addresses(host, family):
     try:
-        return socket.getaddrinfo(host, 80, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
-    except (socket.gaierror, IndexError, UnicodeError):
-        return host
+        return [ai[4][0] for ai in socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)]
+    except (socket.gaierror, UnicodeError):
+        return []
+
+
+def can_connect(address, port=443, timeout=PROBE_TIMEOUT):
+    try:
+        socket.create_connection((address, port), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def target(host, connect=can_connect):
+    """The address to connect to: the first IPv4 address if port 443 answers there, else the first
+    IPv6 address where it does, else the IPv4 address (or the name when there is none)."""
+    v4, v6 = addresses(host, socket.AF_INET), addresses(host, socket.AF_INET6)
+    if v4 and (connect(v4[0]) or not v6):
+        return v4[0]
+    for a in v6[:2]:
+        if connect(a):
+            return a
+    return v4[0] if v4 else host
+
+
+def http_status(error):
+    """The HTTP status of a failed request (requests' HTTPError), else None."""
+    response = getattr(error, "response", None)
+    if response is not None and getattr(response, "status_code", None):
+        return response.status_code
+    m = re.search(r"\b([45]\d\d)\b", str(error))
+    return int(m.group(1)) if m and isinstance(error, requests.exceptions.HTTPError) else None
+
+
+def restricted(fetch_error):
+    """Every scheme answered 403: the site's allow-list does not include psetf."""
+    return bool(fetch_error.errors) and all(http_status(e) == 403 for _s, e in fetch_error.errors)
 
 
 DEADLINE = 45  # seconds for the whole run: CheckMK kills the "Check_MK" service after 60 s
@@ -192,13 +240,36 @@ def parse_prometheus(text, prefix="perfsonar_"):
     return out
 
 
+def testpoint_section(host, address, session=requests, budget=None):
+    """/osg/testpoint.json of an OSG testpoint, or {"ok": False} (most hosts: 404)."""
+    try:
+        text, url, scheme = get(host, address, TESTPOINT_PATH, TESTPOINT_TIMEOUT, session, ("https",), budget)
+    except FetchError as e:
+        return {"host": host, "ok": False, "error": str(e), "restricted": restricted(e)}
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return {"host": host, "ok": False, "url": url, "error": "testpoint.json is not JSON"}
+    if not isinstance(doc, dict) or doc.get("schema") != TESTPOINT_SCHEMA or not isinstance(doc.get("summary"), dict):
+        return {"host": host, "ok": False, "url": url, "error": "testpoint.json: unknown schema %r" %
+                (doc.get("schema") if isinstance(doc, dict) else None)}
+    return {"host": host, "ok": True, "url": url, "scheme": scheme, "doc": doc}
+
+
+def summary_from_testpoint(host, testpoint):
+    """The summary section built from testpoint.json's toolkit-shaped "summary" block."""
+    data = dict(testpoint["doc"]["summary"])
+    return {"host": host, "ok": True, "url": testpoint["url"], "scheme": testpoint["scheme"],
+            "source": "osg-testpoint", "data": fix_external_address(host, data)}
+
+
 def exporter_section(host, address, timeout, session=requests, budget=None):
     """The perfSONAR host exporter's perfsonar_* metrics (pScheduler, pSConfig, bundle, Lookup Service)."""
     try:
         text, url, _scheme = get(host, address, EXPORTER_PATH, min(timeout, EXPORTER_TIMEOUT), session,
                                  ("https",), budget)
     except FetchError as e:
-        return {"host": host, "ok": False, "error": str(e)}
+        return {"host": host, "ok": False, "error": str(e), "restricted": restricted(e)}
     samples = parse_prometheus(text)
     if not samples:
         return {"host": host, "ok": False, "url": url, "error": "no perfsonar_* metrics in the answer"}
@@ -210,7 +281,7 @@ def node_section(host, address, timeout, session=requests, budget=None):
     try:
         text, url, _scheme = get(host, address, NODE_PATH, min(timeout, EXPORTER_TIMEOUT), session, ("https",), budget)
     except FetchError as e:
-        return {"host": host, "ok": False, "error": str(e)}
+        return {"host": host, "ok": False, "error": str(e), "restricted": restricted(e)}
     samples = parse_prometheus(text, prefix="node_")
     if not samples:
         return {"host": host, "ok": False, "url": url, "error": "no node_* metrics in the answer"}
@@ -339,21 +410,30 @@ def main(argv=None, out=sys.stdout, session=None):
     # summary and exporter in parallel; the pScheduler statistics come from the exporter when it has
     # them, else from /pscheduler/stat, started as soon as the exporter has answered (not after a
     # slow summary, which must not use up the pScheduler's time)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        summary_job = pool.submit(summary_section, host, address, args.timeout, session, budget)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         node_job = pool.submit(node_section, host, address, args.timeout, session, budget)
-        exporter = pool.submit(exporter_section, host, address, args.timeout, session, budget).result()
+        exporter_job = pool.submit(exporter_section, host, address, args.timeout, session, budget)
+        # an OSG testpoint's static testpoint.json replaces the slow toolkit summary
+        testpoint = pool.submit(testpoint_section, host, address, session, budget).result()
+        summary_job = None if testpoint.get("ok") else \
+            pool.submit(summary_section, host, address, args.timeout, session, budget)
+        exporter = exporter_job.result()
         pscheduler = pscheduler_from_exporter(host, exporter) if exporter.get("ok") else None
         pscheduler_job = None if pscheduler else \
             pool.submit(pscheduler_section, host, address, args.timeout, session, budget=budget)
-        summary = summary_job.result()
+        summary = summary_from_testpoint(host, testpoint) if testpoint.get("ok") else summary_job.result()
         pscheduler = pscheduler or pscheduler_job.result()
         node = node_job.result()
     summary["names"] = dns_names(host, address)
+    summary["address"] = address
     out.write("<<<perfsonar_summary:sep(0)>>>\n%s\n" % json.dumps(summary, sort_keys=True))
     out.write("<<<perfsonar_pscheduler:sep(0)>>>\n%s\n" % json.dumps(pscheduler, sort_keys=True))
     out.write("<<<perfsonar_exporter:sep(0)>>>\n%s\n" % json.dumps(exporter, sort_keys=True))
     out.write("<<<perfsonar_node:sep(0)>>>\n%s\n" % json.dumps(node, sort_keys=True))
+    if testpoint.get("ok"):
+        doc = {k: v for k, v in testpoint["doc"].items() if k != "summary"}
+        out.write("<<<perfsonar_testpoint:sep(0)>>>\n%s\n" % json.dumps(
+            {"host": host, "ok": True, "url": testpoint["url"], "doc": doc}, sort_keys=True))
     try:
         spool(args.spool, host, summary)
     except OSError as e:
