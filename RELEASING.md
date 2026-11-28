@@ -110,7 +110,7 @@ The same release also carries psetf for CheckMK 2.5. It has three parts.
 
 **The container needs** `cap_add: [NET_RAW]` (for `check_icmp`) and a process limit above podman's default of 2048, for example `pids_limit: 8192`. Each special agent run takes about 8 processes and threads. With 258 hosts running at once, staging ran out on 27 Nov 2026 (`can't start new thread`). An existing container can be changed without a recreate: `podman update --pids-limit 8192 CONTAINER`.
 
-**Don't force the special agent on all hosts at once** (for example to test a release): the runs stay in step every hour after that. Force them in small batches, or reschedule them across the hour.
+**Don't force the special agent or the diags check on all hosts at once** (for example to test a release): the runs stay in step after that, every hour for the agent and every day for diags. Force them in small batches, or reschedule them across the interval: the hour for the agent, the day for diags. On staging, 258 diags checks running in step left 20 hosts without an idle test result on 28 Nov 2026.
 
 To install or upgrade on a site:
 
