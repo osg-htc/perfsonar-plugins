@@ -16,6 +16,10 @@ CONFIG_HOSTS = ("psconfig.opensciencegrid.org", "psconfig-itb.opensciencegrid.or
                 "psconfig-itb.aglt2.org", "psconfig.osg-htc.org", "meshconfig.opensciencegrid.org",
                 "meshconfig.grid.iu.edu")
 TARGET_MEMORY_GB = 4
+RESTRICTED_ADVICE = ("The site's exporter allow-list does not include psetf. Allow psetf.aglt2.org "
+                     "(192.41.236.109 and 2001:48a8:68f7:8001:192:41:236:109): on OSG testpoints in "
+                     "/opt/perfsonar-tp/conf/exporter-allow.conf, on toolkits with "
+                     "perfSONAR-configure-exporter-acls.sh.\n" + DOCS)
 PSCHEDULER_METRICS = ("pending", "running", "overdue", "missed", "failed", "nonstart", "finished",
                       "archiver_backlog",
                       # only from the perfSONAR host exporter
@@ -33,6 +37,16 @@ def parse(string_table):
 
 def _data(section):
     return (section or {}).get("data") if (section or {}).get("ok") else None
+
+
+def is_restricted(section):
+    """The exporter answered 403 (site allow-list) rather than being absent or broken."""
+    return bool(section) and not section.get("ok") and bool(section.get("restricted"))
+
+
+def _restricted_result(what):
+    return [(WARN, "%s restricted by the site (HTTP 403): psetf is not on its allow-list" % what,
+             RESTRICTED_ADVICE, [])]
 
 
 # ---------------------------------------------------------------- the perfSONAR host exporter (5.1+)
@@ -79,6 +93,9 @@ def check_summary(section, exporter=None):
             return [(WARN, "Toolkit summary not served%s; host metrics come from the exporter" % _bundle_note(exporter),
                      error, [])]
         return [(CRIT, error, DOCS, [])]
+    if section.get("source") == "osg-testpoint":
+        return [(OK, "OSG testpoint metadata retrieved (/osg/testpoint.json)%s" % _bundle_note(exporter),
+                 section.get("url", ""), [])]
     return [(OK, "Toolkit metadata successfully retrieved%s" % _bundle_note(exporter), section.get("url", ""), [])]
 
 
@@ -197,6 +214,8 @@ PSCONFIG_AGE_WARN, PSCONFIG_AGE_CRIT = 6 * 3600, 24 * 3600   # the agent normall
 
 def check_psconfig_agent(exporter, now):
     """Is the pSConfig pScheduler agent running, and does it have a remote configuration?"""
+    if is_restricted(exporter):
+        return _restricted_result("perfSONAR host exporter")
     view = exporter_view(exporter)
     if view is None:
         return [(UNKNOWN, "perfSONAR host exporter not available", "", [])]
@@ -245,6 +264,8 @@ def check_units(node):
     """perfSONAR systemd units: failed is CRIT (WARN for the one-shot boot units: NIC tuning, motd,
     startup), a pScheduler unit missing or not active is CRIT, the pSConfig pScheduler agent not
     active is WARN. One-shot units being inactive is normal and no finding."""
+    if is_restricted(node):
+        return _restricted_result("node_exporter")
     if not _node(node):
         return [(UNKNOWN, "node_exporter not available", "", [])]
     units = node.get("units") or {}
