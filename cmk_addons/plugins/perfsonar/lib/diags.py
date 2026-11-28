@@ -42,6 +42,10 @@ IDLE_TASK = {
 }
 
 
+# a missing idle test result is asked for again every RESULT_RETRY_SECONDS, RESULT_RETRIES times
+RESULT_RETRIES, RESULT_RETRY_SECONDS = 12, 5
+
+
 class Failed(Exception):
     """A fatal finding: the check ends CRITICAL with this message."""
 
@@ -136,8 +140,9 @@ def _iso(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def check(api, quick=False, notes=None, perf=None, sleep=time.sleep):
+def check(api, quick=False, notes=None, perf=None, sleep=None):
     """Run the steps; returns the (state, summary). Fatal findings raise Failed."""
+    sleep = sleep or time.sleep
     notes = notes if notes is not None else []
     perf = perf if perf is not None else []
     state = OK
@@ -218,8 +223,18 @@ def check(api, quick=False, notes=None, perf=None, sleep=time.sleep):
     if status != 200 or not isinstance(run, dict):
         raise Failed("Error while waiting for the idle test (HTTP %s)" % status)
     status, result = api.get(run["result-href"], params={"wait-merged": True})
+    # a 404 here can be a result not yet in, although the run was merged: ask again for a while
+    # (staging, 28 Nov 2026: 20 hosts failed this way when 258 checks ran at once; each passed alone)
+    for _attempt in range(RESULT_RETRIES):
+        if status != 404 or time.time() + RESULT_RETRY_SECONDS >= api.deadline:
+            break
+        sleep(RESULT_RETRY_SECONDS)
+        status, result = api.get(run["result-href"], params={"wait-merged": True})
     if status != 200 or not isinstance(result, dict):
-        raise Failed("The idle test did not produce a result (HTTP %s)" % status)
+        _status, latest = api.get(first_run)
+        run_state = latest.get("state-display") if isinstance(latest, dict) else None
+        raise Failed("The idle test did not produce a result (HTTP %s, run state: %s)"
+                     % (status, run_state or "unknown"))
     if not result.get("succeeded"):
         raise Failed("The idle test failed to run properly (%s)" % (run.get("state-display") or "no state"))
 

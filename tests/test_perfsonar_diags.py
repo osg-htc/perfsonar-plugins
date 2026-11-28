@@ -28,6 +28,7 @@ class FakePScheduler(object):
 
     def __init__(self, broken=None):
         self.broken, self.posted, self.requests = broken, [], []
+        self.result_404s = {"result-late": 2, "result-never": 10 ** 6}.get(broken, 0)
         self.end = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)).isoformat()
 
     def _route(self, method, url, params=None, body=None):
@@ -55,6 +56,9 @@ class FakePScheduler(object):
                                {"completed": True, "archived": True}]}),
             "/tasks/t1/runs/r1/result": Response(200, {"succeeded": True}),
         }
+        if path == "/tasks/t1/runs/r1/result" and self.result_404s:
+            self.result_404s -= 1
+            return Response(404, "not found")
         if path.startswith("/stat/"):
             return Response(200, "7")
         return routes.get(path, Response(404, "not found"))
@@ -67,8 +71,10 @@ class FakePScheduler(object):
         return self._route("POST", url, body=json.loads(data))
 
 
-def run(broken=None, quick=False):
+def run(broken=None, quick=False, monkeypatch=None):
     server = FakePScheduler(broken)
+    if monkeypatch:                                    # no real waiting in the result retries
+        monkeypatch.setattr(diags.time, "sleep", lambda seconds: None)
     state, output = diags.run(HOST, quick=quick, session=server, address="192.0.2.10")
     return state, output, server
 
@@ -142,3 +148,20 @@ def test_pick_address_prefers_ipv6_and_skips_closed_addresses(monkeypatch):
     assert diags.pick_address(HOST) == "2001:db8::10" and tried == ["2001:db8::10"]
     closed[0], tried[:] = "2001:db8::10", []
     assert diags.pick_address(HOST) == "192.0.2.10" and tried == ["2001:db8::10", "192.0.2.10"]
+
+
+def result_requests(server):
+    return sum(1 for _m, u in server.requests if u.endswith("/runs/r1/result"))
+
+
+def test_a_late_result_is_asked_for_again(monkeypatch):
+    state, output, server = run("result-late", monkeypatch=monkeypatch)
+    assert state == diags.OK and output.startswith("pScheduler appears to be functioning normally")
+    assert result_requests(server) == 3
+
+
+def test_a_result_that_never_comes_is_critical_with_the_run_state(monkeypatch):
+    state, output, server = run("result-never", monkeypatch=monkeypatch)
+    assert state == diags.CRIT
+    assert output.startswith("The idle test did not produce a result (HTTP 404, run state: Finished)")
+    assert result_requests(server) == 1 + diags.RESULT_RETRIES
