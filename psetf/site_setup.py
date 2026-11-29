@@ -27,6 +27,12 @@ def label_condition(label):
 HOST_CHECK = ("$USER4$/local/lib/python3/cmk_addons/plugins/perfsonar/libexec/check_perfsonar_host "
               "$USER1$ '$_HOSTADDRESS_4$' '$_HOSTADDRESS_6$'")
 
+# maddash.aglt2.org: the perfSONAR measurements in Grafana, anonymous (psetf is behind CILogon).
+# The Endpoint Pair Explorer is the hand-made dashboard every maddash matrix cell links to; its uid
+# does not change when the agent regenerates the mesh dashboards. CheckMK expands $HOSTNAME$.
+MADDASH_HOST_URL = ("https://maddash.aglt2.org/d/fec86gfkq9loge/perfsonar-endpoint-pair-explorer"
+                    "?var-source=$HOSTNAME$")
+
 RULES = [
     # (ruleset, description, value_raw, conditions)
     # Host state = can we open the toolkit's HTTPS port (ping is often filtered); ping stays as a
@@ -36,6 +42,9 @@ RULES = [
     # OK, Nov 2026). The description is unchanged so the existing rule is updated, not duplicated.
     ("host_check_commands", "psetf: host is up when the toolkit's HTTPS port (443) accepts connections",
      repr(("custom", HOST_CHECK)), None),
+    # the host's notes icon opens its measurements on maddash, with the host as source (pick a destination there)
+    ("extra_host_conf:notes_url", "psetf: link each host to its measurements on maddash (Endpoint Pair Explorer)",
+     repr(MADDASH_HOST_URL), None),
     ("active_checks:icmp", "psetf: PING service (kept for firewall hints; the host check is TCP 443)",
      "{}", None),
     # On dual-stack hosts CheckMK adds its own "PING IPv6" with a ping-only template that drops the
