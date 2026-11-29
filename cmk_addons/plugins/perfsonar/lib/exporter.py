@@ -16,7 +16,8 @@ $OMD_ROOT/etc/psetf/exporter.json
   {"mode": "file" | "send",                      default "file": write documents to "output"
    "ls_uri": "http://ps-collection.atlas-ml.org", "output": "$OMD_ROOT/var/psetf/exporter-out.jsonl",
    "measurement_agent": "psetf.aglt2.org", "meta_every": 86400}
-Only "send" reaches the collector; staging stays on "file" so the analytics see no duplicates.
+Only "send" reaches the collector, and only the production psetf uses it; any other site stays on "file",
+so the analytics see no duplicates.
 """
 import argparse
 import copy

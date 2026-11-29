@@ -1,8 +1,7 @@
 """Where psetf's hosts come from: pSConfig meshes (PWA / pwa-next), GOCDB and OSG Topology.
 
-The parsing is the same as src/etf_ps_plugin.py (the ncgx plugin that live psetf runs);
-this copy has no ncgx dependency so CheckMK-based discovery can use it. The ncgx plugin
-is retired at the phase 2 swap.
+The parsing is the same as src/etf_ps_plugin.py (the ncgx plugin of the ETF psetf, retired on
+28 Nov 2026); this copy has no ncgx dependency so CheckMK-based discovery can use it.
 """
 import json
 import logging

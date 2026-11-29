@@ -1,123 +1,123 @@
 # Releasing perfsonar-plugins
 
-The psetf image: the perfSONAR checks and host discovery (ncgx plugin) on top of [cmk-etf](https://github.com/osg-htc/cmk-etf).
+psetf monitors the WLCG/OSG perfSONAR hosts. Since 28 Nov 2026 it runs on CheckMK 2.5 Community at https://psetf.aglt2.org/psetf/. This repository holds:
+
+- **`cmk_addons/plugins/perfsonar`:** the CheckMK extension package `psetf_perfsonar`, with the special agent, the checks, the pScheduler diags active check and the analytics exporter;
+- **`psetf/`:** host discovery and the site rules. Both run on the container host and use the site's REST API;
+- **`deploy/install-site.sh`:** installs the package into the site, along with the site settings a package cannot carry.
+
+The rest is the retired ETF psetf (CheckMK 2.3): `Dockerfile`, `docker-entrypoint.sh`, `src/` (`check_ps` and the ncgx discovery plugin) and `config/`. Release tags still build its image, `ghcr.io/osg-htc/perfsonar-plugins:X.Y.Z`, but nothing deploys it.
 
 ## Versions
 
-Releases are numbered `X.Y.Z` and published as `ghcr.io/osg-htc/perfsonar-plugins:X.Y.Z`.
+Releases are numbered `X.Y.Z`. Each GitHub release carries `psetf_perfsonar-X.Y.Z.mkp`.
 
-- **Z:** fixes, and rebuilds with updated packages.
+- **Z:** fixes.
 - **Y:** new checks or behaviour.
 - **X:** changes that need action when deploying, such as a CheckMK minor upgrade, a site migration or new required configuration.
 
-A release image is never rebuilt or overwritten. A fix is a new release.
-
-Other image tags:
-
-- `:main` is built only by running the Docker workflow by hand, for testing. Do not deploy it.
-- PR builds are not pushed anywhere.
-- There is no `:latest`.
+A release is never rebuilt or overwritten. A fix is a new release.
 
 ## What is pinned
 
-- **The cmk-etf base image:** `CMK_ETF_VERSION` in the `Dockerfile`. It carries the CheckMK version.
-- **perfSONAR tools installer:** `install-perfsonar` is taken from a fixed commit of perfsonar/project (`PERFSONAR_INSTALLER_REF`).
-- **mod_auth_openidc:** a fixed RPM URL.
-- **Not pinned:** the perfSONAR and OS packages are whatever is current at build time, and an image, once released, keeps them.
+- **CheckMK:** the image tag in `/root/psetf2/docker-compose.yml` on psetf, `docker.io/checkmk/check-mk-community:2.5.0p21` today. `packaging/build-mkp.sh` builds the package with its own copy of that tag (`IMAGE`); change both together.
+- **The package's dependencies:** none beyond what the CheckMK image ships (Python 3, `requests`).
+- **The retired image:** it pins `CMK_ETF_VERSION`, `PERFSONAR_INSTALLER_REF` and the mod_auth_openidc RPM.
 
 Change a pin in a PR, then release.
 
 ## Cutting a release
 
-1. Merge the changes to `main`. **Checks** and the **Docker** build run on every PR.
+1. Merge the changes to `main`. **Checks**, **MKP** and **Docker** run on every PR.
 2. Create the release, which also creates the tag:
    ```
    gh release create X.Y.Z --repo osg-htc/perfsonar-plugins --target main --generate-notes
    ```
    You can also use the GitHub web page: Releases, then "Draft a new release", with a new tag `X.Y.Z`.
-3. The tag starts the Docker workflow, which builds, pushes and signs `ghcr.io/osg-htc/perfsonar-plugins:X.Y.Z`. Wait for it to finish (`gh run watch`).
-4. To move to a new cmk-etf release, set `CMK_ETF_VERSION` to it in a PR, then release this repository.
+3. The tag starts the **MKP** workflow, which attaches `psetf_perfsonar-X.Y.Z.mkp` to the release. Wait for it to finish (`gh run watch`). The tag also runs **Docker**, for the retired image.
 
-## Deploying on psetf
+To build a package locally, run `packaging/build-mkp.sh X.Y.Z`. It needs podman or docker.
 
-psetf runs three containers with podman-compose from `/root/docker-compose.yml`:
+## psetf: what runs where
 
-- `etf_ps`, the perfsonar-plugins image;
-- `logstash_meta` and `logstash_status`, the n-stream image.
+On psetf (`ssh root@psetf`):
 
-Nothing updates them automatically. To deploy a release:
+| What | Where |
+|---|---|
+| CheckMK site `psetf` (container `psetf2_checkmk`, on 127.0.0.1:5010) | compose project `psetf2`, `/root/psetf2/docker-compose.yml`. The `cmkadmin` password is in `/root/psetf2/.env` (root only) |
+| The site itself, including graphs and the exporter's state | podman volume `psetf2_psetf2-sites` |
+| Login (container `psetf2_front`, on 127.0.0.1:5011): Apache with mod_auth_openidc, CILogon | `/root/psetf2/front`: `Containerfile`, `psetf-front.conf` with the allowed users, and `secret/oidc-secret.conf`, which holds the client secret and must never go into a repository |
+| TLS for psetf.aglt2.org (container `caddy`) | `/opt/caddy/etc/Caddyfile` |
+| Discovery, every 6 h, plus `--rediscover` daily at 04:47 | `/etc/cron.d/psetf2-discovery`. It runs the `psetf/` package from `/root/psetf2/discovery`, with `/root/psetf2/discovery.json`, as the automation user `psetf-discovery` (secret in `/root/psetf2/discovery.secret`), and logs to `/root/psetf2/state/discovery.log` |
+| Analytics exporter, every 5 minutes (site cron) | configuration in the site's `etc/psetf/exporter.json`, mode `send`; log in `var/log/psetf-exporter.log` |
+| Release files | `/root/psetf2/release-X.Y.Z` |
 
-1. **Back up and pin.** Copy `/root/docker-compose.yml` aside. Then set the new `X.Y.Z` in the `image:` line(s), keeping the old line as a comment. Also update `CHECK_MK_VERSION` in the `etf_ps` environment when CheckMK changes; the entrypoint only prints it, but a stale value is misleading.
-2. **Tag the running images for rollback.** For example: `podman tag ghcr.io/osg-htc/perfsonar-plugins:<old> localhost/perfsonar-plugins:rollback-<date>`.
-3. **Pull:** `podman-compose -f /root/docker-compose.yml pull <services>`.
-4. **Recreate.**
-   - `etf_ps` alone:
-     ```
-     podman-compose -f /root/docker-compose.yml up -d --no-deps etf_ps
-     ```
-   - `logstash_meta` or `logstash_status`: `etf_ps` is declared as depending on them, and podman refuses to remove a container that another container depends on. `up -d` then fails with "has dependent containers" and simply restarts the old containers. So remove `etf_ps` first and bring all three up together:
-     ```
-     podman stop -t 60 etf_ps logstash_meta logstash_status
-     podman rm etf_ps && podman rm logstash_meta logstash_status
-     podman-compose -f /root/docker-compose.yml up -d --no-deps logstash_meta logstash_status etf_ps
-     ```
-   - Leave caddy alone with `--no-deps`.
-   - The old containers usually ignore SIGTERM, so each stop waits out its 60 s timeout before podman kills it.
+The flow of a request: caddy (TLS, and it drops any client-sent `X-Remote-User`) → `psetf2_front` (CILogon, then sets `X-Remote-User` to the user's eppn) → the site, which trusts that header (`auth_by_http_header`). mod_auth_openidc returns HTTP 500 to any request whose host name is not psetf.aglt2.org, so caddy redirects the other names there.
+
+Both containers have `restart: always`, and `podman-restart.service` is enabled, so they come back after a reboot.
+
+### Adding a user
+
+1. Add `Require claim eppn:<eppn>` to `/root/psetf2/front/psetf-front.conf`.
+2. Rebuild and recreate the front. The configuration is copied into the image:
+   ```
+   podman build -t localhost/psetf-front:1 /root/psetf2/front
+   cd /root/psetf2 && podman-compose up -d --no-deps front
+   ```
+3. In CheckMK, create the user with the eppn as its name and the role it needs (`guest` for read-only).
+
+## Deploying a release on psetf
+
+1. **Fetch the release** on a machine with `gh` and a clone of this repository, then copy it to psetf:
+   ```
+   mkdir release-X.Y.Z
+   gh release download X.Y.Z --repo osg-htc/perfsonar-plugins -p '*.mkp' -D release-X.Y.Z
+   git archive X.Y.Z deploy psetf | tar -x -C release-X.Y.Z
+   scp -r release-X.Y.Z root@psetf:/root/psetf2/
+   ```
+2. **Install it just after an exporter run,** at about 30 s past a minute divisible by 5. The install restarts the core, and the Livestatus socket is briefly missing; an exporter run at that moment fails with a traceback. Nothing is lost, since the next run sends everything, but the log looks alarming.
+   ```
+   cd /root/psetf2/release-X.Y.Z
+   bash deploy/install-site.sh psetf2_checkmk psetf psetf_perfsonar-X.Y.Z.mkp
+   ```
+3. **If `psetf/` changed,** replace the discovery copy, and apply the rules if they changed:
+   ```
+   rm -rf /root/psetf2/discovery/psetf && cp -a /root/psetf2/release-X.Y.Z/psetf /root/psetf2/discovery/
+   cd /root/psetf2/discovery && python3 -m psetf.site_setup --config /root/psetf2/discovery.json
+   ```
+4. **If the release adds or changes services,** run a service discovery (`cmk -I`, as the site user) in small batches of hosts, or wait for the daily `--rediscover`. See "Don't force..." below.
 5. **Check:**
-   - `podman exec etf_ps omd status etf` says everything is running;
-   - `omd version etf` shows the expected CheckMK version;
-   - the login at https://psetf.aglt2.org/etf/ redirects to CILogon;
-   - the host count is unchanged: `printf 'GET hosts\nStats: state >= 0\n' | lq`, run as the `etf` user;
-   - `podman logs logstash_status` shows "messages sent to logstash" on its 5-minute runs.
-6. **To roll back,** restore the saved compose file, or point the `image:` lines at the `rollback-<date>` tags, and repeat step 4.
+   - `podman exec psetf2_checkmk omd status psetf` says everything is running;
+   - `podman exec psetf2_checkmk su - psetf -c 'mkp list'` shows the new version enabled and the previous one disabled;
+   - the next exporter run logs `sent N documents` in `var/log/psetf-exporter.log`;
+   - https://psetf.aglt2.org/psetf/ redirects to CILogon.
+6. **To roll back,** run `install-site.sh` with the previous MKP. It disables the other version and enables that one.
+7. **After a few quiet days,** remove the older package: `mkp remove psetf_perfsonar <old version>`, as the site user.
 
-**Expect a pause in checks after a recreate.** A new container starts a fresh CheckMK site with no Nagios retention, that is, no saved check schedule. Nagios therefore spreads the first run of every active check over `max_service_check_spread` (30 minutes):
+### What install-site.sh does
 
-- no new check results for the first ~5 minutes;
-- every check has run once after about 30 minutes;
-- n-stream has little to send until then.
+It installs the package, and sets the site-level pieces an MKP cannot carry:
 
-Recreating a container discards anything changed inside it by hand. Put such changes in a PR and a release first.
+- cron's PAM setting in the container (`pam_loginuid` optional), without which cron runs none of the site's jobs;
+- the exporter cron file;
+- `etc/psetf/exporter.json`, mode `file` unless already configured;
+- Nagios `service_check_timeout` of 300 s, for the 240 s diags check;
+- Nagios `max_service_check_spread` of 30 minutes (CheckMK's default is 5), so a site without a saved schedule does not start every special agent at once;
+- an RRD heartbeat of 36 h for the daily diags check's graphs (pnp4nagios `check_commands/check_mk_active-perfsonar_diags.cfg`; existing graph files are tuned), without which its graphs stay empty;
+- reloads of Apache and the core.
 
-These files come from the host, so a recreate keeps them:
+It is idempotent: the same version is left alone, and any other enabled version is disabled.
 
-| Host | In the container | What |
-|---|---|---|
-| `/opt/cmk/check_mk/` | `/opt/omd/sites/etf/etc/check_mk` | CheckMK config, `ncgx.cfg` (mesh, registry URLs) and `alerts.cfg` |
-| `/opt/cmk/apache/auth.conf` | `.../etc/apache/conf.d/auth.conf` | CILogon/OIDC login. Holds the client secret, so it must never go into this repository. The structure it must keep, and why, is in `config/auth.conf.example`. Edit it in place: it is a single-file bind mount |
-| `/usr/local/perfdata/` | `.../var/pnp4nagios/perfdata` | performance graphs |
-| `/var/spool/nstream/outgoing` | same | results handed to n-stream |
-| `/opt/caddy/etc/Caddyfile` | caddy container | TLS for psetf.aglt2.org. It redirects the other host names to that name, and drops any client-sent `X-Remote-User` (`header_up -X-Remote-User`) |
+**Run it again after recreating the container,** for example for a CheckMK upgrade, even with the same version: the PAM setting lives in the container, not in the site volume.
 
-## psetf on CheckMK 2.5 (phase 2)
+### Notes
 
-The same release also carries psetf for CheckMK 2.5. It has three parts.
+**The container needs** `cap_add: [NET_RAW]` (for `check_icmp`) and a process limit above podman's default of 2048, for example `pids_limit: 8192`. Each special agent run takes about 8 processes and threads. With 258 hosts running at once, the site ran out on 27 Nov 2026 (`can't start new thread`). An existing container can be changed without a recreate: `podman update --pids-limit 8192 CONTAINER`.
 
-- **`psetf_perfsonar-X.Y.Z.mkp`:** a CheckMK extension package, attached to the GitHub release by the MKP workflow. It contains `cmk_addons/plugins/perfsonar`: the special agent, the checks, the pScheduler diags active check and the analytics exporter. To build one locally, run `packaging/build-mkp.sh X.Y.Z`; it needs podman or docker.
-- **`psetf/`:** discovery and the site rules. Both run on the container host and talk to the site's REST API: `python3 -m psetf.discovery`, `python3 -m psetf.site_setup`.
-- **`deploy/install-site.sh`:** installs an MKP into a site running in a container, and sets the site-level pieces an MKP cannot carry:
-  - cron's PAM setting in the container (`pam_loginuid` optional), without which cron runs none of the site's jobs;
-  - the exporter cron file;
-  - `etc/psetf/exporter.json`, mode `file` unless already configured;
-  - Nagios `service_check_timeout` of 300 s, for the 240 s diags check;
-  - Nagios `max_service_check_spread` of 30 minutes (CheckMK's default is 5), so a site without a saved schedule does not start every special agent at once;
-  - an RRD heartbeat of 36 h for the daily diags check's graphs (pnp4nagios `check_commands/check_mk_active-perfsonar_diags.cfg`; existing graph files are tuned), without which its graphs stay empty;
-  - reloads of Apache and the core.
+**Don't force the special agent or the diags check on all hosts at once** (for example to test a release): the runs stay in step after that, every hour for the agent and every day for diags. Force them in small batches, or reschedule them across the interval: the hour for the agent, the day for diags. 258 diags checks running in step left 20 hosts without an idle test result on 28 Nov 2026.
 
-  It is idempotent: the same version is left alone, and an older enabled version is disabled.
+**The exporter sends to the analytics collector only in mode `send`,** and only the production psetf may use it. A test site stays on `file`, or the analytics get every document twice.
 
-  **Run it again after recreating the container,** even with the same version: the PAM setting lives in the container, not in the site volume.
+## The retired ETF psetf
 
-**The container needs** `cap_add: [NET_RAW]` (for `check_icmp`) and a process limit above podman's default of 2048, for example `pids_limit: 8192`. Each special agent run takes about 8 processes and threads. With 258 hosts running at once, staging ran out on 27 Nov 2026 (`can't start new thread`). An existing container can be changed without a recreate: `podman update --pids-limit 8192 CONTAINER`.
-
-**Don't force the special agent or the diags check on all hosts at once** (for example to test a release): the runs stay in step after that, every hour for the agent and every day for diags. Force them in small batches, or reschedule them across the interval: the hour for the agent, the day for diags. On staging, 258 diags checks running in step left 20 hosts without an idle test result on 28 Nov 2026.
-
-To install or upgrade on a site:
-
-```
-deploy/install-site.sh CONTAINER SITE psetf_perfsonar-X.Y.Z.mkp
-python3 -m psetf.site_setup --config CONFIG        # rules: created, or updated if changed
-python3 -m psetf.discovery  --config CONFIG        # hosts and labels
-```
-
-**The exporter sends to the analytics collector only in mode `send`.** Only the production psetf uses it; switch at the same moment n-stream stops, or the analytics get every document twice.
+The ETF psetf's containers are still on psetf, stopped, with restart policy `no`: `etf_ps`, `logstash_meta` and `logstash_status`, from `/root/docker-compose.yml`. They are kept for rollback only. **Never start them while the exporter is in mode `send`:** n-stream would send the same analytics documents a second time. The old deployment procedure is in this file's history, before this change.
