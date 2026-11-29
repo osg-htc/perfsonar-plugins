@@ -1,3 +1,17 @@
+# perfsonar-plugins: psetf
+
+psetf monitors the WLCG/OSG perfSONAR hosts at https://psetf.aglt2.org/psetf/. Since 28 Nov 2026 it runs on CheckMK 2.5 from this repository:
+
+- `cmk_addons/plugins/perfsonar`: the CheckMK extension package `psetf_perfsonar` (special agent, checks, pScheduler diags check, analytics exporter);
+- `psetf/`: host discovery (pSConfig meshes, GOCDB, OSG Topology) and the site rules;
+- `deploy/install-site.sh`: installs the package into a site.
+
+Releases, deployment and the layout on psetf are in [RELEASING.md](RELEASING.md).
+
+The rest of this README describes `check_ps` and the Docker image of the ETF psetf (CheckMK 2.3), retired on 28 Nov 2026.
+
+## check_ps (retired)
+
 Monitoring/Nagios plugins to check perfSONAR Toolkit installation:
 - `check_ps` - checks perfSONAR toolkit installation including:
     - perfSONAR configuration: contacts	
