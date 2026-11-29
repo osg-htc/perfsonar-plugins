@@ -1,0 +1,47 @@
+# psetf (production since 28 Nov 2026): CheckMK Community 2.5 and the CILogon front. On psetf: /root/psetf2/docker-compose.yml
+name: psetf2
+services:
+  checkmk:
+    image: docker.io/checkmk/check-mk-community:2.5.0p21
+    container_name: psetf2_checkmk
+    env_file: .env            # CMK_PASSWORD (cmkadmin), root-only
+    environment:
+      - CMK_SITE_ID=psetf
+      - TZ=UTC
+    volumes:
+      - psetf2-sites:/omd/sites
+    # No tmpfs for the site tmp dir: optional per the vendor docs, and podman rejects the uid= option.
+    # check_icmp (host ping, PING services) needs CAP_NET_RAW; podman leaves it out by default (exit 126).
+    cap_add:
+      - NET_RAW
+    # Processes and threads: podman defaults to 2048, and a burst of special agent runs (about 8 each)
+    # exhausted it ("can't start new thread", 27 Nov 2026). Applied live with podman update --pids-limit.
+    pids_limit: 8192
+    # psetf2net is dual-stack with IPv6 NAT (so IPv6 checks work) and podman DNS disabled. A podman DNS
+    # forwarder on the bridge is refused by the host nftables input rule, and CheckMK resolves every host
+    # while generating its configuration, so the host resolvers are used directly.
+    # Created once with:
+    #   podman network create --ipv6 --subnet 10.89.42.0/24 --subnet fd42:5e7f:2::/64 --disable-dns psetf2net
+    networks:
+      - psetf2net
+    dns:
+      - 192.41.236.8
+      - 192.41.236.9
+    # 127.0.0.1 only: podman port forwarding bypasses the host nftables input filter. caddy proxies /psetf/.
+    ports:
+      - "127.0.0.1:5010:5000"
+    restart: always
+  # CILogon in front of the site (Apache + mod_auth_openidc, 127.0.0.1:5011); image built from
+  # /root/psetf2/front/Containerfile: podman build -t localhost/psetf-front:1 /root/psetf2/front
+  front:
+    image: localhost/psetf-front:1
+    container_name: psetf2_front
+    network_mode: host
+    volumes:
+      - /root/psetf2/front/secret:/etc/httpd/secret:ro,Z
+    restart: always
+volumes:
+  psetf2-sites:
+networks:
+  psetf2net:
+    external: true

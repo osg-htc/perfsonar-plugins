@@ -1,0 +1,4 @@
+# psetf: discovery into the CheckMK 2.5 site "psetf". On psetf: /etc/cron.d/psetf2-discovery
+# Every 6 h: hosts and labels (service discovery for new/changed hosts). Daily at 04:47: service discovery for all hosts.
+17 */6 * * * root cd /root/psetf2/discovery && /usr/bin/python3 -m psetf.discovery --config /root/psetf2/discovery.json >> /root/psetf2/state/discovery.log 2>&1
+47 4 * * * root cd /root/psetf2/discovery && /usr/bin/python3 -m psetf.discovery --config /root/psetf2/discovery.json --rediscover >> /root/psetf2/state/discovery.log 2>&1

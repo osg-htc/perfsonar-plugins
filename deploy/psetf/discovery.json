@@ -1,0 +1,12 @@
+{
+ "mesh_index": "https://psconfig-itb.aglt2.org/pub/config/",
+ "gocdb": "https://goc.egi.eu/gocdbpi/public/?method=get_service_endpoint&monitored=Y",
+ "osg_topology": "https://my.opensciencegrid.org/rgsummary/xml?summary_attrs_showservice=on&summary_attrs_showfqdn=on&gip_status_attrs_showtestresults=on&downtime_attrs_showpast=&account_type=cumulative_hours&ce_account_type=gip_vo&se_account_type=vo_transfer_volume&bdiitree_type=total_jobs&bdii_object=service&bdii_server=is-osg&start_type=7daysago&start_date=11%2F17%2F2014&end_type=now&all_resources=on&facility_sel%5B%5D=10009&gridtype=on&gridtype_1=on&active=on&active_value=1&disable_value=0",
+ "api_url": "http://127.0.0.1:5010/psetf/check_mk/api/1.0",
+ "api_user": "psetf-discovery",
+ "api_secret_file": "/root/psetf2/discovery.secret",
+ "site": "psetf",
+ "state_dir": "/root/psetf2/state",
+ "delete_after": 3,
+ "max_delete_fraction": 0.2
+}

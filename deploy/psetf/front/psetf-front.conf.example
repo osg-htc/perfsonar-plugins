@@ -1,0 +1,40 @@
+# psetf front: CILogon login for the CheckMK 2.5 site "psetf". On psetf: /root/psetf2/front/psetf-front.conf
+# (this copy has placeholders for the client ID and the allowed users)
+# CheckMK trusts X-Remote-User (auth_by_http_header) and, in 2.5, accepts any user name there,
+# so the allow-list below is the only gate: keep it in step with the CheckMK users.
+ServerName https://psetf.aglt2.org
+UseCanonicalName On
+
+# OIDCClientSecret and OIDCCryptoPassphrase (root-only file on the host, never in git)
+Include /etc/httpd/secret/oidc-secret.conf
+OIDCProviderMetadataURL https://cilogon.org/.well-known/openid-configuration
+OIDCClientID cilogon:/client_id/<CILogon client ID>
+# the redirect URI registered for this client (the ETF psetf's); this Apache answers it
+OIDCRedirectURI https://psetf.aglt2.org/etf/secure/redirect_uri
+OIDCScope "openid org.cilogon.userinfo"
+OIDCRemoteUserClaim eppn
+OIDCCookie oidc_psetf
+OIDCCookiePath /
+OIDCXForwardedHeaders X-Forwarded-Host X-Forwarded-Proto
+
+# never trust a client-sent identity
+RequestHeader unset X-Remote-User early
+
+<Location /etf/secure/redirect_uri>
+    AuthType openid-connect
+    Require valid-user
+</Location>
+
+<Location /psetf>
+    AuthType openid-connect
+    <RequireAny>
+        Require claim eppn:user@example.edu
+        Require claim eppn:user@example.edu
+    </RequireAny>
+    RequestHeader set X-Remote-User "expr=%{REMOTE_USER}"
+</Location>
+
+ProxyPreserveHost On
+ProxyPass        /psetf http://127.0.0.1:5010/psetf
+ProxyPassReverse /psetf http://127.0.0.1:5010/psetf
+ProxyPassReverse /psetf http://psetf.aglt2.org/psetf
