@@ -1,0 +1,43 @@
+#!/bin/bash
+# psetf host check: the host is up when the toolkit's HTTPS port (443) accepts connections over
+# IPv4 or, failing that, IPv6. Some sites filter 443 on one address family only (Nov 2026: four
+# hosts reachable only over IPv6 showed down although every check worked).
+#
+#   check_perfsonar_host PLUGIN_DIR IPV4_ADDRESS IPV6_ADDRESS     (either address may be empty)
+#
+# The host check rule (psetf/site_setup.py) passes $USER1$ '$_HOSTADDRESS_4$' '$_HOSTADDRESS_6$'.
+# Each attempt has 10 s, within Nagios' host_check_timeout of 30 s.
+PLUGINS=$1 V4=$2 V6=$3
+CHECK_TCP="$PLUGINS/check_tcp"
+PORT=443 TIMEOUT=10
+
+if [ -z "$V4" ] && [ -z "$V6" ]; then
+    echo "UNKNOWN - host has no address"
+    exit 3
+fi
+if [ -n "$V4" ]; then
+    out4=$("$CHECK_TCP" -4 -H "$V4" -p "$PORT" -t "$TIMEOUT" 2>&1)
+    if [ $? -eq 0 ]; then
+        echo "IPv4 $out4"
+        exit 0
+    fi
+fi
+if [ -n "$V6" ]; then
+    out6=$("$CHECK_TCP" -6 -H "$V6" -p "$PORT" -t "$TIMEOUT" 2>&1)
+    if [ $? -eq 0 ]; then
+        # the status line first, then the perfdata, which check_tcp puts after "|"
+        perf=""
+        case $out6 in *"|"*) perf="|${out6#*|}" ;; esac
+        if [ -n "$V4" ]; then
+            echo "IPv6 ${out6%%|*} (IPv4 failed: ${out4%%|*})$perf"
+        else
+            echo "IPv6 $out6"
+        fi
+        exit 0
+    fi
+fi
+msg=""
+[ -n "$V4" ] && msg="IPv4: ${out4%%|*}"
+[ -n "$V6" ] && msg="${msg:+$msg; }IPv6: ${out6%%|*}"
+echo "CRITICAL - port $PORT unreachable. $msg"
+exit 2
