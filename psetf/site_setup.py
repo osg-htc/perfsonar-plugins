@@ -22,12 +22,20 @@ def label_condition(label):
     return {"host_label_groups": [{"operator": "and", "label_group": [{"operator": "and", "label": label}]}]}
 
 
+# the MKP installs libexec/ under local/lib/python3/cmk_addons/plugins/perfsonar; Nagios runs the
+# command through the shell, so the quotes keep an empty address as an argument
+HOST_CHECK = ("$USER4$/local/lib/python3/cmk_addons/plugins/perfsonar/libexec/check_perfsonar_host "
+              "$USER1$ '$_HOSTADDRESS_4$' '$_HOSTADDRESS_6$'")
+
 RULES = [
     # (ruleset, description, value_raw, conditions)
     # Host state = can we open the toolkit's HTTPS port (ping is often filtered); ping stays as a
     # service, so "443 up but ping lost" vs "both down" hints at a firewall rather than a dead host.
+    # Over IPv4, or else IPv6 (libexec/check_perfsonar_host): some sites filter 443 on one family
+    # only, and CheckMK's ('tcp', 443) tried the primary address alone (4 hosts down with every check
+    # OK, Nov 2026). The description is unchanged so the existing rule is updated, not duplicated.
     ("host_check_commands", "psetf: host is up when the toolkit's HTTPS port (443) accepts connections",
-     "('tcp', 443)", None),
+     repr(("custom", HOST_CHECK)), None),
     ("active_checks:icmp", "psetf: PING service (kept for firewall hints; the host check is TCP 443)",
      "{}", None),
     # On dual-stack hosts CheckMK adds its own "PING IPv6" with a ping-only template that drops the
