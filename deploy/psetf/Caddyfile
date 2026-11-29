@@ -1,0 +1,35 @@
+{
+    debug
+}
+psetf.aglt2.org:443 {
+    # psetf on CheckMK 2.5 (phase 2, site "psetf", compose project psetf2). CILogon is done by
+    # psetf2_front (Apache + mod_auth_openidc, 127.0.0.1:5011), which proxies to the site
+    # (127.0.0.1:5010). It also answers the CILogon redirect URI registered for psetf.
+    @front path /psetf /psetf/* /etf/secure/redirect_uri
+    handle @front {
+        reverse_proxy 127.0.0.1:5011 {
+            header_up -X-Remote-User
+        }
+    }
+    # The ETF psetf's URLs (bookmarks, links): the same CheckMK pages are under /psetf/.
+    handle_path /etf/* {
+        redir * /psetf{uri}
+    }
+    handle {
+        redir * /psetf/
+    }
+}
+# other names get HTTP 500, so send them to the canonical name (302, easy to undo).
+psetf.opensciencegrid.org:443 {
+    redir https://psetf.aglt2.org{uri}
+}
+# Enable once psetf.osg-htc.org exists in DNS (CNAME to psetf.aglt2.org); caddy then gets its certificate.
+#psetf.osg-htc.org:443 {
+#    redir https://psetf.aglt2.org{uri}
+#}
+localhost:443 {
+    # Never pass a client-supplied X-Remote-User: CheckMK trusts it (auth_by_http_header).
+    reverse_proxy 127.0.0.1:5011 {
+        header_up -X-Remote-User
+    }
+}
