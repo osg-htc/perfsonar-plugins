@@ -113,7 +113,8 @@ def test_psconfig_agent_age_thresholds_and_remotes():
 
 def test_lookup_service_registration():
     assert checks.check_lookup_registration(section(exporter_text()))[0][0] == checks.OK
-    assert checks.check_lookup_registration(section(exporter_text(registered=0)))[0][0] == checks.WARN
+    state, summary, _d, _m = checks.check_lookup_registration(section(exporter_text(registered=0)))[0]
+    assert state == checks.OK and summary.startswith("Not registered")     # informational: not required
 
 
 def test_the_analytics_status_documents_keep_n_streams_fields():

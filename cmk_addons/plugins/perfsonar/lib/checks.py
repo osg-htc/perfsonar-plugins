@@ -247,8 +247,9 @@ def check_lookup_registration(exporter):
         return [(UNKNOWN, "The exporter does not report Lookup Service registration", "", [])]
     if view["registered"] >= 1:
         return [(OK, "Registered in the perfSONAR Lookup Service", "", [])]
-    return [(WARN, "Not registered in the perfSONAR Lookup Service", "Hosts that do not register are missing from "
-             "pSConfig/PWA host lists and from Lookup Service based tools.", [])]
+    # informational: WLCG/OSG require registration in GOCDB/OIM, not in the Lookup Service
+    return [(OK, "Not registered in the perfSONAR Lookup Service (not required; GOCDB/OIM registration is)",
+             "Hosts that do not register are missing from Lookup Service based tools and host lists.", [])]
 
 
 # ---------------------------------------------------------------- node_exporter checks
@@ -295,16 +296,40 @@ def check_units(node):
 FS_WARN, FS_CRIT = 10.0, 5.0       # percent free
 
 
+def filesystem_groups(filesystems):
+    """[(mount, [other mounts], fs)], one entry per filesystem.
+
+    A containerised toolkit (the OSG testpoint) sees one host disk at several bind mounts
+    (/var/log, /var/lib/postgresql, /etc/resolv.conf, ...), and node_exporter reports each; so do
+    btrfs subvolumes. Mounts of the same device are one filesystem, named after its shortest mount
+    ("/" when present), which keeps the metric of a host with one mount per disk unchanged."""
+    groups = {}
+    for mount, fs in (filesystems or {}).items():
+        size, avail = fs.get("size") or 0, fs.get("avail")
+        if not size or avail is None:
+            continue
+        key = (fs.get("device"), fs.get("fstype"), size) if fs.get("device") else ("mount", mount)
+        groups.setdefault(key, []).append((mount, fs))
+    out = []
+    for members in groups.values():
+        mounts = sorted((m for m, _fs in members), key=lambda m: (len(m), m))
+        fs = dict(members[0][1])
+        fs["avail"] = min(f.get("avail") for _m, f in members)
+        out.append((mounts[0], sorted(mounts[1:]), fs))
+    return sorted(out)
+
+
 def check_filesystems(node):
     if not _node(node):
         return [(UNKNOWN, "node_exporter not available", "", [])]
     rows, metrics, worst = [], [], None
-    for mount, fs in sorted((node.get("filesystems") or {}).items()):
-        size, avail = fs.get("size") or 0, fs.get("avail")
-        if not size or avail is None:
-            continue
+    for mount, others, fs in filesystem_groups(node.get("filesystems")):
+        size, avail = fs["size"], fs["avail"]
         free = 100.0 * avail / size
-        rows.append("%s: %.1f%% free (%.1f of %.1f GB, %s)" % (mount, free, avail / 1e9, size / 1e9, fs.get("fstype")))
+        where = fs.get("fstype")
+        if others:
+            where += ", %s, also mounted at %s" % (fs.get("device"), ", ".join(others))
+        rows.append("%s: %.1f%% free (%.1f of %.1f GB, %s)" % (mount, free, avail / 1e9, size / 1e9, where))
         metrics.append(("fs_free_percent_" + (mount.strip("/").replace("/", "_") or "root"), round(free, 2)))
         if worst is None or free < worst[1]:
             worst = (mount, free)
