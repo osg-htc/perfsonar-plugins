@@ -1,6 +1,6 @@
 """psetf discovery for CheckMK: pSConfig meshes + registries -> CheckMK hosts and labels.
 
-Replaces the ncgx plugin (src/etf_ps_plugin.py) for phase 2. It computes the hosts psetf
+Replaces the ncgx plugin of the ETF psetf (src/etf_ps_plugin.py, in tag 1.4.6). It computes the hosts psetf
 should monitor, with labels describing them, and makes the CheckMK folder match through
 the REST API:
 

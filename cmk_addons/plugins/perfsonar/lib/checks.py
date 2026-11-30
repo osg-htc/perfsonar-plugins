@@ -1,13 +1,14 @@
 """Check logic for the perfSONAR special agent's sections, without CheckMK imports (testable anywhere).
 
-Ported from src/check_ps (toolkit summary, http/https, meshes, hardware) and
-src/check_ps_psched (pScheduler statistics). Every function returns a list of
+Ported from check_ps (toolkit summary, http/https, meshes, hardware) and check_ps_psched
+(pScheduler statistics) of the retired ETF psetf (tag 1.4.6 has them). Every function returns a list of
 (state, summary, details, metrics) where state is 0 OK, 1 WARN, 2 CRIT, 3 UNKNOWN and
 metrics is a list of (name, value).
 """
 import ipaddress
 import json
 from urllib.parse import urlsplit
+
 
 OK, WARN, CRIT, UNKNOWN = 0, 1, 2, 3
 
@@ -25,6 +26,11 @@ PSCHEDULER_METRICS = ("pending", "running", "overdue", "missed", "failed", "nons
                       # only from the perfSONAR host exporter
                       "on_deck", "cleanup", "preempted", "archiving_upcoming", "http_queue_backlog",
                       "http_queue_length", "paused")
+
+
+def count(n, noun):
+    """'1 filesystem', '2 filesystems'."""
+    return "%d %s%s" % (n, noun, "" if n == 1 else "s")
 
 
 def parse(string_table):
@@ -232,7 +238,7 @@ def check_psconfig_agent(exporter, now):
     age = max(0.0, now - end)
     metrics.append(("psconfig_agent_age", age))
     state = CRIT if age > PSCONFIG_AGE_CRIT else WARN if age > PSCONFIG_AGE_WARN else OK
-    summary = "Last pSConfig agent run %.1f h ago, %d remote configuration(s)" % (age / 3600.0, len(remotes))
+    summary = "Last pSConfig agent run %.1f h ago, %s" % (age / 3600.0, count(len(remotes), "remote configuration"))
     if not remotes:
         state = max(state, WARN)
         summary += " (none: this host gets no central mesh configuration)"
@@ -290,7 +296,7 @@ def check_units(node):
         return [(CRIT, "; ".join(crit + warn), details, metrics)]
     if warn:
         return [(WARN, "; ".join(warn), details, metrics)]
-    return [(OK, "%d perfSONAR units active, pScheduler and pSConfig running" % active, details, metrics)]
+    return [(OK, "%s active, pScheduler and pSConfig running" % count(active, "perfSONAR unit"), details, metrics)]
 
 
 FS_WARN, FS_CRIT = 10.0, 5.0       # percent free
@@ -338,7 +344,7 @@ def check_filesystems(node):
     mount, free = worst
     state = CRIT if free < FS_CRIT else WARN if free < FS_WARN else OK
     if state == OK:
-        return [(OK, "%d filesystems, least free: %s %.1f%%" % (len(rows), mount, free), "\n".join(rows), metrics)]
+        return [(OK, "%s, least free: %s %.1f%%" % (count(len(rows), "filesystem"), mount, free), "\n".join(rows), metrics)]
     return [(state, "%s has %.1f%% free (warn < %.0f%%, crit < %.0f%%)" % (mount, free, FS_WARN, FS_CRIT),
              "\n".join(rows), metrics)]
 
