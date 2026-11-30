@@ -13,7 +13,10 @@ pScheduler API (pscheduler-core/pscheduler-core/troubleshoot in perfsonar/psched
                                            wait for the run, check the result and both archivings
 Not done: troubleshoot's MTU measurement, which needs a local pScheduler on the checking side.
 
-Nagios plugin output: one status line with performance data, details below; exit 0/1/2/3.
+Nagios plugin output: one status line with performance data; below it, the lines
+`pscheduler troubleshoot --host HOST --stats` prints, so what psetf shows is what a site admin sees
+when running troubleshoot on the host. When the idle test fails, the run's diagnostics follow, as
+troubleshoot shows them (`pscheduler result --diags --archivings`). Exit 0/1/2/3.
 """
 import argparse
 import datetime
@@ -30,9 +33,27 @@ from cmk_addons.plugins.perfsonar.lib.agent import make_session
 OK, WARN, CRIT, UNKNOWN = 0, 1, 2, 3
 STATE_NAMES = ("OK", "WARNING", "CRITICAL", "UNKNOWN")
 SERVICES = (("ticker", "Ticker"), ("scheduler", "Scheduler"), ("runner", "Runner"), ("archiver", "Archiver"))
-STATISTICS = (("runs_pending", "runs/pending"), ("runs_running", "runs/running"), ("runs_finished", "runs/finished"),
-              ("runs_overdue", "runs/overdue"), ("runs_missed", "runs/missed"), ("runs_failed", "runs/failed"),
-              ("runs_nonstart", "runs/nonstart"), ("archiving_backlog", "archiving/backlog"))
+# troubleshoot --stats: (label, stat path, metric name or None); a None path starts a section.
+# The metric names are those graphed since the ETF psetf.
+STATISTICS = (
+    ("Archiving", None, None),
+    ("Backlog", "archiving/backlog", "archiving_backlog"),
+    ("Upcoming", "archiving/upcoming", None),
+    ("HTTP Queue", None, None),
+    ("Backlog", "http-queue/backlog", None),
+    ("Length", "http-queue/length", None),
+    ("Runs", None, None),
+    ("Pending", "runs/pending", "runs_pending"),
+    ("On Deck", "runs/on-deck", None),
+    ("Running", "runs/running", "runs_running"),
+    ("Cleanup", "runs/cleanup", None),
+    ("Finished", "runs/finished", "runs_finished"),
+    ("Overdue", "runs/overdue", "runs_overdue"),
+    ("Missed", "runs/missed", "runs_missed"),
+    ("Failed", "runs/failed", "runs_failed"),
+    ("Preempted", "runs/preempted", None),
+    ("Non-Starting", "runs/nonstart", "runs_nonstart"),
+)
 IDLE_TASK = {
     "schema": 1,
     "test": {"type": "idle", "spec": {"schema": 1, "duration": "PT1S"}},
@@ -47,7 +68,56 @@ RESULT_RETRIES, RESULT_RETRY_SECONDS = 12, 5
 
 
 class Failed(Exception):
-    """A fatal finding: the check ends CRITICAL with this message."""
+    """A fatal finding: the check ends CRITICAL with this message (and the run's diagnostics, if any)."""
+
+    def __init__(self, message, diagnostics=None):
+        Exception.__init__(self, message)
+        self.diagnostics = diagnostics or []
+
+
+class Narrator(object):
+    """troubleshoot's progress lines: "  Checking services... Ticker... Scheduler... OK." """
+
+    def __init__(self):
+        self.lines, self.current = [], None
+
+    def start(self, text):
+        self.flush()
+        self.current = "  %s..." % text
+
+    def progress(self, text=None):
+        self.current = (self.current or "") + ("." if text is None else " %s..." % text)
+
+    def ok(self, message="OK."):
+        self.lines.append("%s %s" % (self.current or "", message))
+        self.current = None
+
+    def failed(self):
+        if self.current is not None:
+            self.lines.append(self.current + " Failed.")
+            self.current = None
+
+    def line(self, text):
+        self.flush()
+        self.lines.append(text)
+
+    def flush(self):
+        if self.current is not None:
+            self.lines.append(self.current)
+            self.current = None
+
+
+def ago(when, now=None):
+    """'10 seconds ago' / 'in 5 hours', as troubleshoot (babel's format_timedelta) words it."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    seconds = (when - now).total_seconds()
+    size = abs(seconds)
+    for unit, length in (("year", 365 * 86400), ("month", 30 * 86400), ("week", 7 * 86400), ("day", 86400),
+                         ("hour", 3600), ("minute", 60), ("second", 1)):
+        if size >= length * 0.85 or unit == "second":
+            count = max(1, int(round(size / length)))
+            text = "%d %s%s" % (count, unit, "" if count == 1 else "s")
+            return ("in " + text) if seconds > 0 else (text + " ago")
 
 
 class API(object):
@@ -141,58 +211,86 @@ def _iso(text):
 
 
 def check(api, quick=False, notes=None, perf=None, sleep=None):
-    """Run the steps; returns the (state, summary). Fatal findings raise Failed."""
+    """Run the steps; returns the (state, summary). Fatal findings raise Failed.
+    `notes` is a Narrator, which collects troubleshoot's lines."""
     sleep = sleep or time.sleep
-    notes = notes if notes is not None else []
+    say = notes if notes is not None else Narrator()
     perf = perf if perf is not None else []
     state = OK
 
+    say.start("Looking for pScheduler")
     status, root = api.get("/", json_body=False)
     if status != 200:
         raise Failed("pScheduler API not answering (HTTP %s)" % status)
+    say.ok()
+
+    say.start("Fetching API level")
     status, level = api.get("/api")
     if status != 200:
         raise Failed("Unable to fetch the API level (HTTP %s)" % status)
-    notes.append("API level: %s" % level)
+    say.ok(str(level))
 
+    say.start("Checking clock")
     status, clock = api.get("/clock")
     if status != 200 or not isinstance(clock, dict):
         raise Failed("Unable to check the clock (HTTP %s)" % status)
-    if not clock.get("synchronized"):
-        state = WARN
-        notes.append("Clock: UNSYNCHRONIZED (troubleshoot does not consider this fatal; it spoils latency results)")
+    if clock.get("synchronized"):
+        say.ok()
     else:
-        notes.append("Clock: synchronized")
+        state = WARN
+        say.ok("Unsynchronized (Not considered fatal)")
 
+    say.start("Exercising API")
     for endpoint in ("archivers", "contexts", "tests", "tools"):
+        say.progress(endpoint.capitalize())
         status, _body = api.get("/" + endpoint)
         if status != 200:
             raise Failed("API endpoint /%s failed (HTTP %s)" % (endpoint, status))
-    notes.append("API endpoints: OK")
+    say.ok()
 
+    say.start("Fetching service status")
     status, server = api.get("/status")
-    if status != 200 or not isinstance(server, dict) or server.get("services") is None:
-        raise Failed("Server did not provide service status (HTTP %s)" % status)
+    if status != 200 or not isinstance(server, dict):
+        raise Failed("Server did not provide full status (HTTP %s)" % status)
+    say.ok()
+    say.start("Checking services")
+    if server.get("services") is None:
+        raise Failed("Server did not provide service status")
     for key, name in SERVICES:
+        say.progress(name)
         service = server["services"].get(key)
         if service is None:
             raise Failed("pScheduler did not report status for the %s service" % name)
         if service.get("overdue") is not None:
             raise Failed("The %s service does not appear to be running" % name)
-    notes.append("Services: %s running" % ", ".join(n for _k, n in SERVICES))
+    say.ok()
     limits = server.get("limits")
-    if isinstance(limits, dict) and not limits.get("ok", False):
-        raise Failed("Limit configuration: %s" % limits.get("error", "Unspecified error"))
-    runs = server.get("runs") or {}
-    for key in ("last-scheduled", "last-finished"):
-        if runs.get(key):
-            notes.append("%s: %s" % (key.replace("-", " ").capitalize(), runs[key]))
-
-    for name, path in STATISTICS:
-        status, value = api.get("/stat/" + path, json_body=False)
-        if status == 200:
+    if isinstance(limits, dict):
+        say.start("Checking limits")
+        if not limits.get("ok", False):
+            raise Failed("Limit configuration: %s" % limits.get("error", "Unspecified error"))
+        say.ok()
+    if isinstance(server.get("runs"), dict):
+        for key, label in (("last-scheduled", "Last run scheduled"), ("last-finished", "Last run completed")):
+            say.start(label)
+            last = server["runs"].get(key)
             try:
-                perf.append((name, int(str(value).strip())))
+                say.ok(ago(_iso(last)) if last else "Never")
+            except ValueError:
+                say.ok(str(last))
+
+    say.line("  Server Statistics:")
+    width = max(len(label) for label, path, _m in STATISTICS if path)
+    for label, path, metric in STATISTICS:
+        if path is None:
+            say.line("    %s" % label)
+            continue
+        status, value = api.get("/stat/" + path, json_body=False)
+        value = str(value).strip() if status == 200 else "N/A"
+        say.line("      %s %s... %6s" % (label, "." * (width - len(label)), value))
+        if metric and status == 200:
+            try:
+                perf.append((metric, int(value)))
             except ValueError:
                 pass
 
@@ -200,6 +298,7 @@ def check(api, quick=False, notes=None, perf=None, sleep=None):
         return state, "pScheduler appears to be functioning normally (no idle test)"
 
     started = time.time()
+    say.start("Idle test")
     status, task_url = api.post("/tasks", IDLE_TASK)
     if status != 200 or not isinstance(task_url, str):
         raise Failed("Failed to post the idle test task (HTTP %s: %s)" % (status, str(task_url)[:200]))
@@ -207,12 +306,14 @@ def check(api, quick=False, notes=None, perf=None, sleep=None):
     first_run = ((task or {}).get("detail") or {}).get("first-run-href") if isinstance(task, dict) else None
     if status != 200 or not first_run:
         raise Failed("Server returned incomplete data for the idle test task (HTTP %s)" % status)
+    say.progress()
     status, run = api.get(first_run)
     if status == 404:
         raise Failed("The server never scheduled the idle test; it is too busy or pscheduler-scheduler has a problem")
     if status != 200 or not isinstance(run, dict) or "end-time" not in run or "result-href" not in run:
         raise Failed("Error getting the idle test's run (HTTP %s)" % status)
     wait = (_iso(run["end-time"]) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    say.progress("%d seconds" % max(0, wait))
     if wait > 0:
         if time.time() + wait > api.deadline:
             raise Failed("The idle test is scheduled too late (%.0f s from now)" % wait)
@@ -222,6 +323,7 @@ def check(api, quick=False, notes=None, perf=None, sleep=None):
         raise Failed("The idle test was scheduled but not run; check that pscheduler-runner is running")
     if status != 200 or not isinstance(run, dict):
         raise Failed("Error while waiting for the idle test (HTTP %s)" % status)
+    say.progress(run.get("state-display") or "?")
     status, result = api.get(run["result-href"], params={"wait-merged": True})
     # a 404 here can be a result not yet in, although the run was merged: ask again for a while
     # (staging, 28 Nov 2026: 20 hosts failed this way when 258 checks ran at once; each passed alone)
@@ -234,10 +336,12 @@ def check(api, quick=False, notes=None, perf=None, sleep=None):
         _status, latest = api.get(first_run)
         run_state = latest.get("state-display") if isinstance(latest, dict) else None
         raise Failed("The idle test did not produce a result (HTTP %s, run state: %s)"
-                     % (status, run_state or "unknown"))
+                     % (status, run_state or "unknown"), run_diagnostics(api, first_run, latest))
     if not result.get("succeeded"):
-        raise Failed("The idle test failed to run properly (%s)" % (run.get("state-display") or "no state"))
+        raise Failed("The idle test failed to run properly (%s)" % (run.get("state-display") or "no state"),
+                     run_diagnostics(api, first_run))
 
+    say.progress("Checking archiving")
     wanted, done = len(IDLE_TASK["archives"]), 0
     end = time.time() + 5
     archived = []
@@ -254,29 +358,84 @@ def check(api, quick=False, notes=None, perf=None, sleep=None):
     if done < wanted:
         raise Failed("Archiving of the idle test never completed")
     if len(archived) < wanted:
-        raise Failed("One or more archivings of the idle test failed")
-    took = time.time() - started
-    perf.append(("idle_test_seconds", round(took, 1)))
-    notes.append("Idle test: finished and archived in %.0f s" % took)
+        raise Failed("One or more archivings of the idle test failed", run_diagnostics(api, first_run, run))
+    say.ok()
+    perf.append(("idle_test_seconds", round(time.time() - started, 1)))
     return state, "pScheduler appears to be functioning normally"
+
+
+def _indent(text, prefix="  "):
+    return [prefix + line for line in str(text).strip().splitlines()]
+
+
+def run_diagnostics(api, run_url, run=None, limit=40):
+    """What `pscheduler result --diags --archivings RUN` shows for a failed run, at most `limit` lines."""
+    if not isinstance(run, dict):
+        try:
+            status, run = api.get(run_url)
+        except (requests.exceptions.RequestException, Failed):
+            return []
+        if status != 200 or not isinstance(run, dict):
+            return []
+    out = []
+    state = run.get("state")
+    if state == "nonstart":
+        out.append("Run never started: %s" % (run.get("errors") or "No reason provided."))
+    elif state in ("pending", "on-deck", "running", "cleanup"):
+        out.append("Run has not completed.")
+    elif state in ("overdue", "missed", "preempted"):
+        out.append("Run did not complete: %s" % run.get("state-display"))
+    merged = run.get("result-merged")
+    if isinstance(merged, dict) and not merged.get("succeeded", False):
+        for key, title in (("error", "Error"), ("diags", "Diagnostics")):
+            if merged.get(key):
+                out += ["", "%s:" % title] + _indent(merged[key])
+    if run.get("limit-diags"):
+        out += ["", "Limit system diagnostics for this run:"] + _indent(run["limit-diags"])
+    for number, part in enumerate(run.get("result-full") or []):
+        for key, title in (("error", "Error"), ("diags", "Diagnostics")):
+            if isinstance(part, dict) and part.get(key):
+                out += ["", "%s from participant %d:" % (title, number)] + _indent(part[key])
+    archivings = run.get("archivings") or []
+    if archivings:
+        out += ["", "Archivings:"]
+        for archiving in archivings:
+            spec = archiving.get("spec") or {}
+            out.append("  To %s, %s" % (spec.get("label") or spec.get("archiver") or "archiver",
+                                         "Finished" if archiving.get("archived") else "Unfinished"))
+            for attempt in archiving.get("diags") or []:
+                stdout = attempt.get("stdout") if isinstance(attempt.get("stdout"), dict) else {}
+                text = stdout.get("error") if attempt.get("return-code") == 0 else attempt.get("stderr")
+                out.append("    %-25s %s" % (attempt.get("time", ""), text or "Succeeded"))
+    if len(out) > limit:
+        out = out[:limit] + ["(%d more lines)" % (len(out) - limit)]
+    return out
 
 
 def run(host, timeout=30, limit=240, quick=False, session=None, address=None):
     """(exit code, output) for one host."""
     host = host.strip().lower()
-    api = API(host, address or pick_address(host), session or make_session(), time.time() + limit, timeout)
-    notes, perf = [], []
+    address = address or pick_address(host)
+    api = API(host, address, session or make_session(), time.time() + limit, timeout)
+    say, perf, diagnostics = Narrator(), [], []
+    for text in ("Performing basic troubleshooting of %s." % host, "", "%s:" % host, ""):
+        say.line(text)
+    say.start('Checking that host "%s" resolves' % host)
+    say.ok(address if address != host else "Not resolvable or nothing answers on port 443")
     try:
-        state, summary = check(api, quick, notes, perf)
+        state, summary = check(api, quick, say, perf)
     except Failed as e:
-        state, summary = CRIT, str(e)
+        state, summary, diagnostics = CRIT, str(e), e.diagnostics
     except requests.exceptions.RequestException as e:
         state, summary = CRIT, "Error connecting to the pScheduler API (%s)" % e
+    if state == CRIT:
+        say.failed()
+    say.flush()
+    lines = say.lines + [""] + ([summary + "."] if state == CRIT else ["pScheduler appears to be functioning normally."])
+    if diagnostics:
+        lines += [""] + diagnostics
     perfdata = " ".join("%s=%s" % (k, v) for k, v in perf)
-    output = "%s%s" % (summary, (" | " + perfdata) if perfdata else "")
-    if notes:
-        output += "\n" + "\n".join(notes)
-    return state, output
+    return state, "%s%s\n%s" % (summary, (" | " + perfdata) if perfdata else "", "\n".join(lines))
 
 
 def main(argv=None, out=sys.stdout):

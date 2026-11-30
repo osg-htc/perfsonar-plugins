@@ -51,10 +51,11 @@ class FakePScheduler(object):
             "/tasks/t1": Response(200, {"detail": {"first-run-href": "https://%s/pscheduler/tasks/t1/runs/r1" % HOST}}),
             "/tasks/t1/runs/r1": Response(200, {
                 "end-time": self.end, "result-href": "https://%s/pscheduler/tasks/t1/runs/r1/result" % HOST,
-                "state-display": "Finished",
+                "state-display": "Finished", "state": "finished",
+                "result-full": [{"succeeded": False, "error": "idle: no such tool"}] if self.broken == "idle-fails" else None,
                 "archivings": [{"completed": True, "archived": self.broken != "archive"},
                                {"completed": True, "archived": True}]}),
-            "/tasks/t1/runs/r1/result": Response(200, {"succeeded": True}),
+            "/tasks/t1/runs/r1/result": Response(200, {"succeeded": self.broken != "idle-fails"}),
         }
         if path == "/tasks/t1/runs/r1/result" and self.result_404s:
             self.result_404s -= 1
@@ -84,7 +85,7 @@ def test_a_healthy_host_passes_with_an_idle_test_and_statistics():
     first = output.splitlines()[0]
     assert state == diags.OK and first.startswith("pScheduler appears to be functioning normally |")
     assert "runs_pending=7" in first and "idle_test_seconds=" in first
-    assert "Idle test: finished and archived" in output
+    assert "  Idle test.... 0 seconds... Finished... Checking archiving... OK." in output
     assert server.posted[0]["test"]["type"] == "idle" and len(server.posted[0]["archives"]) == 2
     assert all(u.startswith("https://%s/" % HOST) for _m, u in server.requests)   # hrefs kept on the name
 
@@ -99,12 +100,50 @@ def test_the_picked_address_family_is_pinned():
 
 def test_an_unsynchronized_clock_is_a_warning():
     state, output, _ = run("clock")
-    assert state == diags.WARN and "UNSYNCHRONIZED" in output
+    assert state == diags.WARN and "  Checking clock... Unsynchronized (Not considered fatal)" in output
 
 
 def test_a_stopped_service_is_critical():
     state, output, _ = run("runner")
     assert state == diags.CRIT and output.startswith("The Runner service does not appear to be running")
+    # troubleshoot's lines, up to the failing step
+    assert "  Checking services... Ticker... Scheduler... Runner... Failed." in output.splitlines()
+    assert output.splitlines()[-1] == "The Runner service does not appear to be running."
+
+
+def test_the_details_are_the_lines_troubleshoot_prints():
+    _state, output, _ = run()
+    lines = output.splitlines()[1:]
+    assert lines[:4] == ["Performing basic troubleshooting of %s." % HOST, "", "%s:" % HOST, ""]
+    for line in ('  Checking that host "%s" resolves... 192.0.2.10' % HOST,
+                 "  Looking for pScheduler... OK.",
+                 "  Fetching API level... 5",
+                 "  Checking clock... OK.",
+                 "  Exercising API... Archivers... Contexts... Tests... Tools... OK.",
+                 "  Fetching service status... OK.",
+                 "  Checking services... Ticker... Scheduler... Runner... Archiver... OK.",
+                 "  Checking limits... OK.",
+                 "  Last run scheduled... Never",
+                 "  Server Statistics:",
+                 "    Runs",
+                 "      Non-Starting ...      7"):
+        assert line in lines, line
+    assert any(l.startswith("  Last run completed... ") and l.endswith(" ago") for l in lines)
+    assert lines[-2:] == ["", "pScheduler appears to be functioning normally."]
+
+
+def test_a_failed_idle_test_shows_the_run_diagnostics():
+    state, output, _ = run("idle-fails")
+    assert state == diags.CRIT and output.startswith("The idle test failed to run properly")
+    assert "  Idle test.... 0 seconds... Finished... Failed." in output.splitlines()
+    assert "Error from participant 0:" in output and "  idle: no such tool" in output
+
+
+def test_ago_words_like_troubleshoot():
+    now = datetime.datetime(2026, 11, 30, 12, 0, tzinfo=datetime.timezone.utc)
+    assert diags.ago(now - datetime.timedelta(seconds=10), now) == "10 seconds ago"
+    assert diags.ago(now + datetime.timedelta(hours=5), now) == "in 5 hours"
+    assert diags.ago(now - datetime.timedelta(minutes=1), now) == "1 minute ago"
 
 
 def test_a_failed_archiving_is_critical():

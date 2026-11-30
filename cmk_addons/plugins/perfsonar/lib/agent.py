@@ -294,7 +294,8 @@ def node_section(host, address, timeout, session=requests, budget=None):
                 out["units"][unit] = labels.get("state")
         elif name in ("node_filesystem_avail_bytes", "node_filesystem_size_bytes"):
             if labels.get("fstype") in REAL_FILESYSTEMS:
-                fs = out["filesystems"].setdefault(labels.get("mountpoint", "?"), {"fstype": labels.get("fstype")})
+                fs = out["filesystems"].setdefault(labels.get("mountpoint", "?"),
+                                                   {"fstype": labels.get("fstype"), "device": labels.get("device")})
                 fs["avail" if name.endswith("avail_bytes") else "size"] = value
         elif name == "node_cpu_seconds_total":
             cpus.add(labels.get("cpu"))

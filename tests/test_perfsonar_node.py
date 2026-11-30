@@ -83,6 +83,33 @@ def test_filesystems():
     assert state == checks.CRIT and summary.startswith("/ has 3.0% free")
 
 
+CONTAINER_MOUNTS = ("/etc/resolv.conf", "/var/log", "/var/lib/postgresql", "/etc/perfsonar/psconfig")
+
+
+def container_node():
+    """A testpoint container: one host disk at several bind mounts (psl02-gva.cern.ch, Nov 2026)."""
+    fs = {m: {"fstype": "xfs", "device": "/dev/nvme1n1p1", "size": 959.5e9, "avail": 544.3e9} for m in CONTAINER_MOUNTS}
+    fs["/data"] = {"fstype": "xfs", "device": "/dev/sdb1", "size": 1e12, "avail": 9e11}
+    return {"ok": True, "filesystems": fs, "units": {}}
+
+
+def test_bind_mounts_of_one_disk_are_one_filesystem():
+    state, summary, details, metrics = checks.check_filesystems(container_node())[0]
+    assert state == checks.OK and summary.startswith("2 filesystems")
+    assert details.splitlines() == [
+        "/data: 90.0% free (900.0 of 1000.0 GB, xfs)",
+        "/var/log: 56.7% free (544.3 of 959.5 GB, xfs, /dev/nvme1n1p1, also mounted at "
+        "/etc/perfsonar/psconfig, /etc/resolv.conf, /var/lib/postgresql)"]
+    assert [m for m, _v in metrics] == ["fs_free_percent_data", "fs_free_percent_var_log"]
+
+
+def test_filesystems_without_a_device_label_stay_separate():
+    old = container_node()
+    for fs in old["filesystems"].values():
+        del fs["device"]
+    assert checks.check_filesystems(old)[0][1].startswith("5 filesystems")
+
+
 def test_clock():
     assert checks.check_clock(node())[0][:2] == (checks.OK, "Clock synchronized (offset 0.4 ms)")
     assert checks.check_clock(node(sync="0"))[0][0] == checks.WARN
