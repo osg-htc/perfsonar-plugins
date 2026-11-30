@@ -104,7 +104,7 @@ def section(text):
 def test_psconfig_agent_age_thresholds_and_remotes():
     for age, state in ((1800, checks.OK), (8 * 3600, checks.WARN), (30 * 3600, checks.CRIT)):
         st, summary, details, metrics = checks.check_psconfig_agent(section(exporter_text(age=age)), NOW)[0]
-        assert st == state and "2 remote configuration(s)" in summary and "mesh-local.json" in details
+        assert st == state and "2 remote configurations" in summary and "mesh-local.json" in details
         assert ("psconfig_remotes", 2) in metrics and ("psconfig_tasks", 349.0) in metrics
     no_remotes = "\n".join(l for l in exporter_text().splitlines() if "_remote{" not in l)
     assert checks.check_psconfig_agent(section(no_remotes), NOW)[0][0] == checks.WARN

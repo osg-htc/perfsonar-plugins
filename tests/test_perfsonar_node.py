@@ -103,6 +103,12 @@ def test_bind_mounts_of_one_disk_are_one_filesystem():
     assert [m for m, _v in metrics] == ["fs_free_percent_data", "fs_free_percent_var_log"]
 
 
+def test_counts_are_singular_for_one():
+    one = container_node()
+    del one["filesystems"]["/data"]
+    assert checks.check_filesystems(one)[0][1].startswith("1 filesystem, least free: /var/log")
+    assert checks.count(1, "perfSONAR unit") == "1 perfSONAR unit" and checks.count(0, "filesystem") == "0 filesystems"
+
 def test_filesystems_without_a_device_label_stay_separate():
     old = container_node()
     for fs in old["filesystems"].values():
