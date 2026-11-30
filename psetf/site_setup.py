@@ -33,6 +33,34 @@ HOST_CHECK = ("$USER4$/local/lib/python3/cmk_addons/plugins/perfsonar/libexec/ch
 MADDASH_HOST_URL = ("https://maddash.aglt2.org/d/fec86gfkq9loge/perfsonar-endpoint-pair-explorer"
                     "?var-source=$HOSTNAME$")
 
+def labels_condition(*labels):
+    """Hosts with all `labels`; a label written "!name:value" must be absent."""
+    return {"host_label_groups": [{"operator": "and", "label_group": [
+        {"operator": "not", "label": label[1:]} if label.startswith("!") else {"operator": "and", "label": label}
+        for label in labels]}]}
+
+
+# WLCG/OSG require each perfSONAR host to be registered in GOCDB or OSG Topology (formerly OIM).
+# Discovery sets psetf/gocdb:yes and psetf/osg:yes from those registries every 6 h; one of these
+# three rules gives each host the service (cmk/site:psetf, which every host has, keeps a "not"
+# from being the first condition).
+REGISTRATION_SERVICE = "perfSONAR registration: GOCDB/OIM"
+REGISTRATION = [
+    ("registered in GOCDB", 0, "Registered in GOCDB as a perfSONAR service", ("psetf/gocdb:yes",)),
+    ("registered in OSG Topology", 0, "Registered in OSG Topology (formerly OIM) as a perfSONAR service",
+     ("psetf/osg:yes", "!psetf/gocdb:yes")),
+    ("not registered", 1, "Not registered in GOCDB or OSG Topology (OIM) as a perfSONAR service. WLCG/OSG sites "
+     "must register their perfSONAR hosts there", ("cmk/site:psetf", "!psetf/gocdb:yes", "!psetf/osg:yes")),
+]
+
+
+def registration_rules():
+    return [("custom_checks", "psetf: %s, %s" % (REGISTRATION_SERVICE, what),
+             repr({"service_description": REGISTRATION_SERVICE, "command_line": "check_dummy %d '%s'" % (state, text)}),
+             labels_condition(*labels))
+            for what, state, text, labels in REGISTRATION]
+
+
 RULES = [
     # (ruleset, description, value_raw, conditions)
     # Host state = can we open the toolkit's HTTPS port (ping is often filtered); ping stays as a
@@ -88,6 +116,10 @@ RULES = [
      repr({"service_description": "perfSONAR services: web/https IPv6",
            "command_line": "check_tcp -6 -H $_HOSTADDRESS_6$ -p 443"}),
      label_condition("psetf/ipv6:yes")),
+] + registration_rules() + [
+    # the registration labels change at most every 6 h (discovery); no need to check every minute
+    ("extra_service_conf:check_interval", "psetf: GOCDB/OIM registration hourly",
+     "60.0", {"service_description": {"match_on": [REGISTRATION_SERVICE + "$"], "operator": "one_of"}}),
 ]
 
 
