@@ -13,7 +13,7 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # the image's system Python (3.9 on EL9) runs ncgx, the discovery plugin and the checks
+    # EL9's system Python (3.9) runs psetf/ (discovery and site_setup) on the psetf host
     container: almalinux:9
     steps:
       - name: Install tools
@@ -22,16 +22,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Python sources and ncgx configuration parse
+      - name: Python sources parse
         run: |
-          for f in src/check_es src/check_ps src/check_ps_psched src/cmk_user_profiles \
-                   $(find psetf -name "*.py") \
-                   src/etf_ps_plugin.py config/sitecustomize.py src/*.cfg; do
+          for f in $(find psetf cmk_addons -name "*.py"); do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" || exit 1
           done
 
       - name: Shell scripts parse
-        run: bash -n docker-entrypoint.sh src/pscheduler_check
+        run: for f in deploy/install-site.sh packaging/*.sh cmk_addons/plugins/perfsonar/libexec/*; do bash -n "$f" || exit 1; done
 
       - name: Tests
         run: python3 -m pytest -q tests/
