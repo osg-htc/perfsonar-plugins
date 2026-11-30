@@ -6,7 +6,7 @@ psetf monitors the WLCG/OSG perfSONAR hosts. Since 28 Nov 2026 it runs on CheckM
 - **`psetf/`:** host discovery and the site rules. Both run on the container host and use the site's REST API;
 - **`deploy/install-site.sh`:** installs the package into the site, along with the site settings a package cannot carry.
 
-The rest is the retired ETF psetf (CheckMK 2.3): `Dockerfile`, `docker-entrypoint.sh`, `src/` (`check_ps` and the ncgx discovery plugin) and `config/`. Release tags still build its image, `ghcr.io/osg-htc/perfsonar-plugins:X.Y.Z`, but nothing deploys it.
+Day-to-day work on psetf (checking one host, applying configuration, the exporter) is in [OPERATIONS.md](OPERATIONS.md).
 
 ## Versions
 
@@ -22,19 +22,18 @@ A release is never rebuilt or overwritten. A fix is a new release.
 
 - **CheckMK:** the image tag in `/root/psetf2/docker-compose.yml` on psetf, `docker.io/checkmk/check-mk-community:2.5.0p21` today. `packaging/build-mkp.sh` builds the package with its own copy of that tag (`IMAGE`); change both together.
 - **The package's dependencies:** none beyond what the CheckMK image ships (Python 3, `requests`).
-- **The retired image:** it pins `CMK_ETF_VERSION`, `PERFSONAR_INSTALLER_REF` and the mod_auth_openidc RPM.
 
 Change a pin in a PR, then release.
 
 ## Cutting a release
 
-1. Merge the changes to `main`. **Checks**, **MKP** and **Docker** run on every PR.
+1. Merge the changes to `main`. **Checks** and **MKP** run on every PR.
 2. Create the release, which also creates the tag:
    ```
    gh release create X.Y.Z --repo osg-htc/perfsonar-plugins --target main --generate-notes
    ```
    You can also use the GitHub web page: Releases, then "Draft a new release", with a new tag `X.Y.Z`.
-3. The tag starts the **MKP** workflow, which attaches `psetf_perfsonar-X.Y.Z.mkp` to the release. Wait for it to finish (`gh run watch`). The tag also runs **Docker**, for the retired image.
+3. The tag starts the **MKP** workflow, which attaches `psetf_perfsonar-X.Y.Z.mkp` to the release. Wait for it to finish (`gh run watch`).
 
 To build a package locally, run `packaging/build-mkp.sh X.Y.Z`. It needs podman or docker.
 
@@ -120,4 +119,4 @@ It is idempotent: the same version is left alone, and any other enabled version 
 
 ## The retired ETF psetf
 
-The ETF psetf's containers are still on psetf, stopped, with restart policy `no`: `etf_ps`, `logstash_meta` and `logstash_status`, from `/root/docker-compose.yml`. They are kept for rollback only. **Never start them while the exporter is in mode `send`:** n-stream would send the same analytics documents a second time. The old deployment procedure is in this file's history, before this change.
+The ETF psetf's containers are still on psetf, stopped, with restart policy `no`: `etf_ps`, `logstash_meta` and `logstash_status`, from `/root/docker-compose.yml`. They are kept for rollback only. **Never start them while the exporter is in mode `send`:** n-stream would send the same analytics documents a second time. Their image, `ghcr.io/osg-htc/perfsonar-plugins:1.1.1`, is on the host and in the registry; the last one built is 1.4.6. The ETF sources were removed from this repository on 30 Nov 2026: tag 1.4.6 has them, and the old deployment procedure is in this file's history.

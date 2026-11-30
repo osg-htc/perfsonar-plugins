@@ -101,3 +101,14 @@ def test_send_mode_puts_each_document_and_retries_after_a_failure(tmp_path, monk
     exporter.run(root, now=5100, session=session)               # nothing was marked sent: all again
     assert [(u, d["type"]) for u, d in session.puts] == [("http://collector.example", "meta"),
                                                          ("http://collector.example", "status")]
+
+
+def test_a_dry_run_prints_the_documents_and_leaves_the_state_for_the_real_run(tmp_path, monkeypatch):
+    import io
+    root = site(tmp_path, monkeypatch, "send")
+    out, session = io.StringIO(), FakeSession()
+    exporter.run(root, now=5000, session=session, dry_run=True, out=out)
+    assert [json.loads(l)["type"] for l in out.getvalue().splitlines()] == ["meta", "status"]
+    assert session.puts == [] and not os.path.exists(os.path.join(root, "var", "psetf", "exporter-state.json"))
+    exporter.run(root, now=5100, session=session)               # the real run still sends both
+    assert [d["type"] for _u, d in session.puts] == ["meta", "status"]

@@ -228,7 +228,9 @@ def deliver(docs, config, session=requests):
                 f.write(json.dumps(doc, sort_keys=True) + "\n")
 
 
-def run(omd_root, config_override=None, now=None, session=requests):
+def run(omd_root, config_override=None, now=None, session=requests, dry_run=False, out=sys.stdout):
+    """One export. dry_run: print the documents this run would deliver, deliver nothing and keep the
+    state, so the next real run still sends them (a run in mode "file" would advance the state)."""
     config = dict(DEFAULTS, output=os.path.join(omd_root, "var", "psetf", "exporter-out.jsonl"))
     try:
         with open(os.path.join(omd_root, "etc", "psetf", "exporter.json")) as f:
@@ -247,6 +249,12 @@ def run(omd_root, config_override=None, now=None, session=requests):
                       os.path.join(omd_root, "tmp", "run", "live"))
     docs, new_state = collect(state, config, now or time.time(),
                               os.path.join(omd_root, "var", "psetf", "summaries"), rows)
+    if dry_run:
+        for doc in docs:
+            out.write(json.dumps(doc, sort_keys=True) + "\n")
+        log.info("dry run: %d documents would be %s; nothing delivered, state unchanged", len(docs),
+                 "sent" if config["mode"] == "send" else "written")
+        return docs
     if docs:
         deliver(docs, config, session)      # raises on failure: the state is not advanced, all is retried
     os.makedirs(os.path.dirname(state_file), exist_ok=True)
@@ -262,13 +270,15 @@ def run(omd_root, config_override=None, now=None, session=requests):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="psetf exporter: analytics documents from CheckMK")
     ap.add_argument("--mode", choices=("file", "send"), help="override the configured mode")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="print the documents the next run would deliver; deliver nothing, keep the state")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     omd_root = os.environ.get("OMD_ROOT")
     if not omd_root:
         sys.stderr.write("run inside the CheckMK site (OMD_ROOT is not set)\n")
         return 3
-    run(omd_root, {"mode": args.mode} if args.mode else None)
+    run(omd_root, {"mode": args.mode} if args.mode else None, dry_run=args.dry_run)
     return 0
 
 
