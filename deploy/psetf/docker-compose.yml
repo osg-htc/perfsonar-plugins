@@ -32,9 +32,9 @@ services:
       - "127.0.0.1:5010:5000"
     restart: always
   # CILogon in front of the site (Apache + mod_auth_openidc, 127.0.0.1:5011); image built from
-  # /root/psetf2/front/Containerfile: podman build -t localhost/psetf-front:1 /root/psetf2/front
+  # /root/psetf2/front/Containerfile: podman build -t localhost/psetf-front:2 /root/psetf2/front
   front:
-    image: localhost/psetf-front:1
+    image: localhost/psetf-front:2
     container_name: psetf2_front
     network_mode: host
     volumes:
