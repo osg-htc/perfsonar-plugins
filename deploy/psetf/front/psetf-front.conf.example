@@ -1,7 +1,8 @@
 # psetf front: CILogon login for the CheckMK 2.5 site "psetf". On psetf: /root/psetf2/front/psetf-front.conf
-# (this copy has placeholders for the client ID and the allowed users)
+# (this copy has placeholders for the client ID and the admin eppns)
 # CheckMK trusts X-Remote-User (auth_by_http_header) and, in 2.5, accepts any user name there,
-# so the allow-list below is the only gate: keep it in step with the CheckMK users.
+# so this file decides who is who: named admins pass through as their eppn (each needs a CheckMK user
+# of that name), and every other institutional login becomes the read-only CheckMK user psetf-guest.
 ServerName https://psetf.aglt2.org
 UseCanonicalName On
 
@@ -27,11 +28,14 @@ RequestHeader unset X-Remote-User early
 
 <Location /psetf>
     AuthType openid-connect
-    <RequireAny>
-        Require claim eppn:user@example.edu
-        Require claim eppn:user@example.edu
-    </RequireAny>
-    RequestHeader set X-Remote-User "expr=%{REMOTE_USER}"
+    # Any institutional (InCommon/eduGAIN) login is admitted: those carry an eppn. CILogon's social logins
+    # (Google, GitHub, ORCID, Microsoft) have no eppn and stay out.
+    Require claim "eppn~^[^@]+@[^@]+$"
+    # Named admins keep their own CheckMK accounts (keep both lists the same). Everyone else becomes the
+    # shared CheckMK user psetf-guest (built-in guest role: sees all hosts, services and graphs; no commands,
+    # acknowledgements or settings). The real eppn stays in this proxy's access log.
+    RequestHeader set X-Remote-User "expr=%{REMOTE_USER}" "expr=%{REMOTE_USER} in {'admin1@example.edu', 'admin2@example.edu'}"
+    RequestHeader set X-Remote-User "psetf-guest" "expr=!(%{REMOTE_USER} in {'admin1@example.edu', 'admin2@example.edu'})"
 </Location>
 
 ProxyPreserveHost On

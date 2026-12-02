@@ -51,19 +51,23 @@ On psetf (`ssh root@psetf`):
 | Analytics exporter, every 5 minutes (site cron) | configuration in the site's `etc/psetf/exporter.json`, mode `send`; log in `var/log/psetf-exporter.log` |
 | Release files | `/root/psetf2/release-X.Y.Z` |
 
-The flow of a request: caddy (TLS, and it drops any client-sent `X-Remote-User`) → `psetf2_front` (CILogon, then sets `X-Remote-User` to the user's eppn) → the site, which trusts that header (`auth_by_http_header`). mod_auth_openidc returns HTTP 500 to any request whose host name is not psetf.aglt2.org, so caddy redirects the other names there.
+The flow of a request: caddy (TLS, and it drops any client-sent `X-Remote-User`) → `psetf2_front` (CILogon; any institutional login, i.e. one with an eppn, is admitted; it sets `X-Remote-User` to the eppn for the named admins and to the read-only `psetf-guest` for everyone else) → the site, which trusts that header (`auth_by_http_header`). mod_auth_openidc returns HTTP 500 to any request whose host name is not psetf.aglt2.org, so caddy redirects the other names there.
 
 Both containers have `restart: always`, and `podman-restart.service` is enabled, so they come back after a reboot.
 
-### Adding a user
+### Who can log in
 
-1. Add `Require claim eppn:<eppn>` to `/root/psetf2/front/psetf-front.conf`.
+Anyone with an institutional login (InCommon or eduGAIN, through CILogon) can view psetf, as the shared read-only CheckMK user `psetf-guest`; nothing needs adding for them. Their real eppn is in the `psetf2_front` access log (`podman logs psetf2_front`). CILogon's social logins (Google, GitHub, ORCID, Microsoft) carry no eppn and get HTTP 401.
+
+To give someone their own account (for example an admin):
+
+1. Add the eppn to both `RequestHeader set X-Remote-User` lines in `/root/psetf2/front/psetf-front.conf`.
 2. Rebuild and recreate the front. The configuration is copied into the image:
    ```
-   podman build -t localhost/psetf-front:1 /root/psetf2/front
+   podman build -t localhost/psetf-front:2 /root/psetf2/front
    cd /root/psetf2 && podman-compose up -d --no-deps front
    ```
-3. In CheckMK, create the user with the eppn as its name and the role it needs (`guest` for read-only).
+3. In CheckMK, create the user with the eppn as its name and the role it needs. Do this before step 2: CheckMK 2.5 accepts any name in the header, and an unknown name gets an empty session with no permissions.
 
 ## Deploying a release on psetf
 
