@@ -54,9 +54,11 @@ REGISTRATION = [
      "psetf monitors it because a mesh includes it: activate it in WLCG CRIC or take it out of the meshes",
      ("psetf/cric:inactive",)),
     ("not in WLCG CRIC, in GOCDB", 1, "Not in WLCG CRIC, the source of truth for perfSONAR hosts. Registered only "
-     "in GOCDB: please add it to WLCG CRIC", ("psetf/cric:missing", "psetf/gocdb:yes")),
+     "in GOCDB: please add it to WLCG CRIC, or remove it from GOCDB if the host is retired",
+     ("psetf/cric:missing", "psetf/gocdb:yes")),
     ("not in WLCG CRIC, in OSG Topology", 1, "Not in WLCG CRIC, the source of truth for perfSONAR hosts. Registered "
-     "only in OSG Topology (formerly OIM): please add it to WLCG CRIC",
+     "only in OSG Topology (formerly OIM): please add it to WLCG CRIC, or remove it from OSG Topology if the "
+     "host is retired",
      ("psetf/cric:missing", "psetf/osg:yes", "!psetf/gocdb:yes")),
     ("not registered", 1, "Not registered in WLCG CRIC, GOCDB or OSG Topology (OIM). WLCG sites must register "
      "their perfSONAR hosts in WLCG CRIC", ("psetf/cric:missing", "!psetf/gocdb:yes", "!psetf/osg:yes")),
