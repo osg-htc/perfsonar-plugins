@@ -65,13 +65,17 @@ def test_meta_once_a_day_and_status_only_for_new_results(tmp_path):
 
 
 class FakeSession(object):
-    def __init__(self, fail=False):
-        self.fail, self.puts = fail, []
+    def __init__(self, fail=False, redirect_to=None):
+        self.fail, self.redirect_to, self.puts = fail, redirect_to, []
 
-    def put(self, url, headers=None, data=None, timeout=None):
+    def put(self, url, headers=None, data=None, timeout=None, allow_redirects=True):
+        assert allow_redirects is False                         # a redirect would lose the body
         self.puts.append((url, json.loads(data)))
         r = requests.Response()
         r.status_code = 500 if self.fail else 200
+        if self.redirect_to:
+            r.status_code = 301
+            r.headers["location"] = self.redirect_to
         return r
 
 
@@ -101,6 +105,19 @@ def test_send_mode_puts_each_document_and_retries_after_a_failure(tmp_path, monk
     exporter.run(root, now=5100, session=session)               # nothing was marked sent: all again
     assert [(u, d["type"]) for u, d in session.puts] == [("http://collector.example", "meta"),
                                                          ("http://collector.example", "status")]
+
+
+def test_a_redirect_fails_the_run_and_names_the_new_address(tmp_path, monkeypatch):
+    root = site(tmp_path, monkeypatch, "send")
+    session = FakeSession(redirect_to="https://collector.example/")
+    with pytest.raises(requests.exceptions.HTTPError, match="redirects to https://collector.example/"):
+        exporter.run(root, now=5000, session=session)
+    assert len(session.puts) == 1                               # stops at the first document
+    assert not os.path.exists(os.path.join(root, "var", "psetf", "exporter-state.json"))
+
+
+def test_the_default_collector_address_is_https():
+    assert exporter.DEFAULTS["ls_uri"] == "https://ps-collection.atlas-ml.org"
 
 
 def test_a_dry_run_prints_the_documents_and_leaves_the_state_for_the_real_run(tmp_path, monkeypatch):
