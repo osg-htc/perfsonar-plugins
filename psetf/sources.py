@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 log = logging.getLogger("psetf")
 
 LATENCY_TESTS = ("latencybg", "latency")
+# VOs whose ownership of an OSG Topology resource makes it a WLCG host
+WLCG_VOS = ("ATLAS", "CMS", "ALICE", "LHCB")
 REGISTRY_TYPES = {"net.perfSONAR.Latency": "latency", "net.perfSONAR.Bandwidth": "bandwidth"}
 
 
@@ -87,14 +89,17 @@ def gocdb_hosts(xml_text):
     return out
 
 
-def topology_hosts(xml_text):
+def topology_hosts(xml_text, wlcg=None):
     """{host: set of 'latency'/'bandwidth'} from an OSG Topology rgsummary response.
 
     A service's Details/endpoint wins over its resource's FQDN, as in the ncgx plugin.
+    `wlcg`, a set, receives the hosts of resources owned (in part) by an LHC VO (WLCG_VOS).
     """
     out = {}
     for res in ET.fromstring(xml_text).findall("ResourceGroup/Resources/Resource"):
         fqdn = (res.findtext("FQDN") or "").strip().lower()
+        lhc = any((o.findtext("VO") or "").strip().upper() in WLCG_VOS
+                  for o in res.findall("VOOwnership/Ownership"))
         for svc in res.findall("Services/Service"):
             stype = (svc.findtext("Name") or "").strip()
             if stype not in REGISTRY_TYPES:
@@ -102,6 +107,8 @@ def topology_hosts(xml_text):
             host = (svc.findtext("Details/endpoint") or "").strip().lower() or fqdn
             if host:
                 out.setdefault(host, set()).add(REGISTRY_TYPES[stype])
+                if lhc and wlcg is not None:
+                    wlcg.add(host)
     return out
 
 

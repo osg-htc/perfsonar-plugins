@@ -8,9 +8,10 @@ the REST API:
   psetf/mesh/<mesh>:yes                    one label per mesh the host is in (lower case)
   psetf/ipv4:yes, psetf/ipv6:yes          the host name has an IPv4 / IPv6 address
   psetf/cric:yes, psetf/gocdb:yes, psetf/osg:yes   the registry the host's registration comes from
-  psetf/cric:yes|inactive|missing          what WLCG CRIC says about the host: an active perfSONAR
+  psetf/cric:yes|inactive|missing|not-wlcg what WLCG CRIC says about the host: an active perfSONAR
                                            service, only disabled/deleted entries, or nothing at all
-                                           (no label: CRIC could not be read and had no saved copy)
+                                           for a WLCG host (missing) or for another host (not-wlcg);
+                                           no label: CRIC could not be read and had no saved copy
 
 WLCG CRIC is the source of truth for perfSONAR hosts (agreed Sept 2026). Which hosts, and their type:
 - every host with an active perfSONAR service in WLCG CRIC, typed by its CRIC flavours;
@@ -20,8 +21,10 @@ WLCG CRIC is the source of truth for perfSONAR hosts (agreed Sept 2026). Which h
 - every host in a mesh but not registered, typed by what its meshes test (latency
   tests -> latency, anything else or no task -> bandwidth); es.net and geant hosts excepted;
 - only host names that resolve.
-A host with no CRIC entry gets psetf/cric:missing, which turns its "perfSONAR registration" service
-WARN (psetf/site_setup.py), and is listed in the log.
+A WLCG host with no CRIC entry gets psetf/cric:missing, which turns its "perfSONAR registration"
+service WARN (psetf/site_setup.py), and is listed in the log. A host CRIC does not list is a WLCG
+host if it is in a WLCG mesh (WLCG_MESHES, or "wlcg_meshes" in the config), registered in GOCDB,
+or owned by an LHC VO in OSG Topology; any other host gets psetf/cric:not-wlcg and no warning.
 
 Safety: the mesh index is required (no index, no changes). A host that disappears is
 deleted only after it has been missing for `--delete-after` runs in a row, and no host is
@@ -30,6 +33,7 @@ deleted if more than `--max-delete-fraction` of the folder would go at once.
 Run:  python3 -m psetf.discovery --config /etc/psetf/discovery.json [--dry-run]
 """
 import argparse
+import fnmatch
 import json
 import logging
 import os
@@ -48,6 +52,8 @@ FOLDER = "/perfsonar"
 LABEL_PREFIX = "psetf/"
 SKIP_UNREGISTERED = ("es.net", "geant")
 CRIC = "https://wlcg-cric.cern.ch/api/core/service/query/?json&state=ANY&type=PerfSonar"
+# meshes (fnmatch patterns on the lower-case mesh name) whose hosts are WLCG hosts
+WLCG_MESHES = ("wlcg-*", "lhcone*", "opn-*", "us-atlas", "us-cms", "alice", "lhcb")
 # special agents only (the perfsonar special agent), no CheckMK agent, no SNMP
 HOST_TAGS = {"tag_agent": "special-agents", "tag_snmp_ds": "no-snmp"}
 
@@ -73,12 +79,13 @@ def resolve(host):
     return any(i[0] == socket.AF_INET for i in infos), any(i[0] == socket.AF_INET6 for i in infos)
 
 
-def desired_hosts(mesh_groups, registered, resolver=resolve):
+def desired_hosts(mesh_groups, registered, resolver=resolve, wlcg_meshes=WLCG_MESHES, wlcg_registered=()):
     """{host: labels} from {MESH: {host: tags}} and {"cric"|"gocdb"|"osg": {host: tags}}.
 
     "cric" lists every host CRIC knows, with an empty set when none of its entries is active;
     without "cric" (CRIC unreadable) GOCDB and OSG Topology decide alone and no host gets a
-    psetf/cric label.
+    psetf/cric label. A host CRIC does not list is a WLCG host when one of its meshes matches
+    `wlcg_meshes`, it is in "gocdb", or it is in `wlcg_registered` (OSG Topology, LHC VO).
     """
     in_meshes = {}
     for mesh, hosts in mesh_groups.items():
@@ -122,7 +129,15 @@ def desired_hosts(mesh_groups, registered, resolver=resolve):
                        for m in sorted((in_meshes.get(host) or {}).get("meshes", ()))})
         labels.update({LABEL_PREFIX + r: "yes" for r in sorted(registries.get(host, ()))})
         if cric is not None:
-            labels[LABEL_PREFIX + "cric"] = "yes" if cric.get(host) else "inactive" if host in cric else "missing"
+            if cric.get(host):
+                labels[LABEL_PREFIX + "cric"] = "yes"
+            elif host in cric:
+                labels[LABEL_PREFIX + "cric"] = "inactive"
+            else:
+                meshes = (in_meshes.get(host) or {}).get("meshes", ())
+                wlcg = (any(fnmatch.fnmatch(m.lower(), p) for m in meshes for p in wlcg_meshes)
+                        or host in registered.get("gocdb", {}) or host in wlcg_registered)
+                labels[LABEL_PREFIX + "cric"] = "missing" if wlcg else "not-wlcg"
         if ipv4:
             labels[LABEL_PREFIX + "ipv4"] = "yes"
         if ipv6:
@@ -193,7 +208,7 @@ def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, redisc
     index = fetcher(config["mesh_index"])               # required: no index, no changes
     cache = {m: {h: set(t) for h, t in hosts.items()} for m, hosts in _load(mesh_cache_file, {}).items()}
     mesh_groups = sources.meshes(index, fetcher, cache)
-    registered = {}
+    registered, wlcg_osg = {}, set()
     cric_url = config.get("cric", CRIC)
     if cric_url:
         try:
@@ -216,7 +231,7 @@ def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, redisc
     for name, urls, parse in (("gocdb", [gocdb + "&service_type=" + t for t in sorted(sources.REGISTRY_TYPES)]
                                if gocdb else [], sources.gocdb_hosts),
                               ("osg", [config["osg_topology"]] if config.get("osg_topology") else [],
-                               sources.topology_hosts)):
+                               lambda body: sources.topology_hosts(body, wlcg_osg))):
         try:
             for url in urls:
                 for host, tags in parse(fetcher(url)).items():
@@ -225,13 +240,14 @@ def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, redisc
             log.error("unable to read %s (%s), continuing without it", name, e)
             registered.pop(name, None)
 
-    desired = desired_hosts(mesh_groups, registered, resolver)
+    desired = desired_hosts(mesh_groups, registered, resolver,
+                            config.get("wlcg_meshes", WLCG_MESHES), wlcg_osg)
     log.info("%d meshes, %d hosts in meshes, %d registered, %d to monitor",
              len(mesh_groups), len({h for m in mesh_groups.values() for h in m}),
              len({h for r in registered.values() for h in r}), len(desired))
     no_cric = sorted(h for h, labels in desired.items() if labels.get(LABEL_PREFIX + "cric") == "missing")
     if no_cric:
-        log.warning("%d monitored hosts have no WLCG CRIC entry: %s", len(no_cric), " ".join(no_cric))
+        log.warning("%d monitored WLCG hosts have no WLCG CRIC entry: %s", len(no_cric), " ".join(no_cric))
 
     cmk = cmk or CheckMK(config["api_url"], config["api_user"], _secret(config),
                          verify=config.get("verify_tls", True))
