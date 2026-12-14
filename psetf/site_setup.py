@@ -1,7 +1,8 @@
 """One-time (idempotent) CheckMK configuration for psetf: the rules that attach the checks.
 
-Rules are found by their description; a rule that exists is left alone, so this is safe
-to run again after a change here (add a new rule with a new description).
+Rules are found by their description; a rule that exists keeps its conditions and gets the value
+from here, so this is safe to run again after a change here (add a new rule with a new description).
+Rules listed in RETIRED are deleted.
 
 Run:  python3 -m psetf.site_setup --config /etc/psetf/discovery.json [--dry-run]
 """
@@ -40,17 +41,27 @@ def labels_condition(*labels):
         for label in labels]}]}
 
 
-# WLCG/OSG require each perfSONAR host to be registered in GOCDB or OSG Topology (formerly OIM).
-# Discovery sets psetf/gocdb:yes and psetf/osg:yes from those registries every 6 h; one of these
-# three rules gives each host the service (cmk/site:psetf, which every host has, keeps a "not"
-# from being the first condition).
-REGISTRATION_SERVICE = "perfSONAR registration: GOCDB/OIM"
+# WLCG CRIC is the source of truth for perfSONAR hosts (agreed Sept 2026); GOCDB and OSG Topology
+# (formerly OIM) are only the fallback for hosts CRIC does not list. Discovery sets psetf/cric to
+# yes, inactive or missing every 6 h, and psetf/gocdb / psetf/osg when a fallback registration is
+# used. Exactly one of these rules gives each host the service (cmk/site:psetf, which every host
+# has, keeps a "not" from being the first condition). The texts go through check_dummy: no "!",
+# ";", "$" or "'".
+REGISTRATION_SERVICE = "perfSONAR registration"
 REGISTRATION = [
-    ("registered in GOCDB", 0, "Registered in GOCDB as a perfSONAR service", ("psetf/gocdb:yes",)),
-    ("registered in OSG Topology", 0, "Registered in OSG Topology (formerly OIM) as a perfSONAR service",
-     ("psetf/osg:yes", "!psetf/gocdb:yes")),
-    ("not registered", 1, "Not registered in GOCDB or OSG Topology (OIM) as a perfSONAR service. WLCG/OSG sites "
-     "must register their perfSONAR hosts there", ("cmk/site:psetf", "!psetf/gocdb:yes", "!psetf/osg:yes")),
+    ("in WLCG CRIC", 0, "Registered in WLCG CRIC as an active perfSONAR service", ("psetf/cric:yes",)),
+    ("in WLCG CRIC but not active", 1, "WLCG CRIC lists this host, but none of its perfSONAR services is active. "
+     "psetf monitors it because a mesh includes it: activate it in WLCG CRIC or take it out of the meshes",
+     ("psetf/cric:inactive",)),
+    ("not in WLCG CRIC, in GOCDB", 1, "Not in WLCG CRIC, the source of truth for perfSONAR hosts. Registered only "
+     "in GOCDB: please add it to WLCG CRIC", ("psetf/cric:missing", "psetf/gocdb:yes")),
+    ("not in WLCG CRIC, in OSG Topology", 1, "Not in WLCG CRIC, the source of truth for perfSONAR hosts. Registered "
+     "only in OSG Topology (formerly OIM): please add it to WLCG CRIC",
+     ("psetf/cric:missing", "psetf/osg:yes", "!psetf/gocdb:yes")),
+    ("not registered", 1, "Not registered in WLCG CRIC, GOCDB or OSG Topology (OIM). WLCG sites must register "
+     "their perfSONAR hosts in WLCG CRIC", ("psetf/cric:missing", "!psetf/gocdb:yes", "!psetf/osg:yes")),
+    ("CRIC unreadable", 3, "WLCG CRIC could not be read at the last discovery, so the registration is unknown",
+     ("cmk/site:psetf", "!psetf/cric:yes", "!psetf/cric:inactive", "!psetf/cric:missing")),
 ]
 
 
@@ -59,6 +70,15 @@ def registration_rules():
              repr({"service_description": REGISTRATION_SERVICE, "command_line": "check_dummy %d '%s'" % (state, text)}),
              labels_condition(*labels))
             for what, state, text, labels in REGISTRATION]
+
+
+# rules of earlier versions, deleted when found (by ruleset and description)
+RETIRED = [
+    ("custom_checks", "psetf: perfSONAR registration: GOCDB/OIM, registered in GOCDB"),
+    ("custom_checks", "psetf: perfSONAR registration: GOCDB/OIM, registered in OSG Topology"),
+    ("custom_checks", "psetf: perfSONAR registration: GOCDB/OIM, not registered"),
+    ("extra_service_conf:check_interval", "psetf: GOCDB/OIM registration hourly"),
+]
 
 
 RULES = [
@@ -118,7 +138,7 @@ RULES = [
      label_condition("psetf/ipv6:yes")),
 ] + registration_rules() + [
     # the registration labels change at most every 6 h (discovery); no need to check every minute
-    ("extra_service_conf:check_interval", "psetf: GOCDB/OIM registration hourly",
+    ("extra_service_conf:check_interval", "psetf: perfSONAR registration hourly",
      "60.0", {"service_description": {"match_on": [REGISTRATION_SERVICE + "$"], "operator": "one_of"}}),
 ]
 
@@ -151,6 +171,13 @@ def run(config, dry_run=False, cmk=None):
         if not dry_run:
             cmk.create_rule(ruleset, FOLDER, value_raw, description, conditions)
         created.append(description)
+    for ruleset, description in RETIRED:
+        for rule in cmk.rules(ruleset):
+            if ((rule.get("extensions") or {}).get("properties") or {}).get("description") == description:
+                log.info("%s retired rule: %s", "would delete" if dry_run else "deleting", description)
+                if not dry_run:
+                    cmk.delete_rule(rule["id"])
+                created.append(description)
     if created and not dry_run:
         # let CheckMK 2.5's automation-helper reload after the rule change before activating
         # (an activation started inside that window can be lost; see discovery.run)

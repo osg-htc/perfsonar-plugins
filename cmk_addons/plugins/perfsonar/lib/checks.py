@@ -253,8 +253,8 @@ def check_lookup_registration(exporter):
         return [(UNKNOWN, "The exporter does not report Lookup Service registration", "", [])]
     if view["registered"] >= 1:
         return [(OK, "Registered in the perfSONAR Lookup Service", "", [])]
-    # informational: WLCG/OSG require registration in GOCDB/OIM, not in the Lookup Service
-    return [(OK, "Not registered in the perfSONAR Lookup Service (not required; GOCDB/OIM registration is)",
+    # informational: WLCG/OSG require registration in WLCG CRIC, not in the Lookup Service
+    return [(OK, "Not registered in the perfSONAR Lookup Service (not required; WLCG CRIC registration is)",
              "Hosts that do not register are missing from Lookup Service based tools and host lists.", [])]
 
 

@@ -7,14 +7,21 @@ the REST API:
   psetf/latency:yes, psetf/bandwidth:yes   what the host is checked as
   psetf/mesh/<mesh>:yes                    one label per mesh the host is in (lower case)
   psetf/ipv4:yes, psetf/ipv6:yes          the host name has an IPv4 / IPv6 address
-  psetf/gocdb:yes, psetf/osg:yes           where the host is registered
+  psetf/cric:yes, psetf/gocdb:yes, psetf/osg:yes   the registry the host's registration comes from
+  psetf/cric:yes|inactive|missing          what WLCG CRIC says about the host: an active perfSONAR
+                                           service, only disabled/deleted entries, or nothing at all
+                                           (no label: CRIC could not be read and had no saved copy)
 
-Which hosts, and their type, follow the ncgx plugin exactly:
-- every host registered in GOCDB or OSG Topology as net.perfSONAR.Latency/Bandwidth,
-  typed by its registrations;
+WLCG CRIC is the source of truth for perfSONAR hosts (agreed Sept 2026). Which hosts, and their type:
+- every host with an active perfSONAR service in WLCG CRIC, typed by its CRIC flavours;
+- for hosts CRIC does not list at all, as the ncgx plugin did: every host registered in GOCDB or
+  OSG Topology as net.perfSONAR.Latency/Bandwidth, typed by its registrations. A host CRIC lists
+  takes nothing from GOCDB or OSG Topology, even if CRIC has it disabled;
 - every host in a mesh but not registered, typed by what its meshes test (latency
   tests -> latency, anything else or no task -> bandwidth); es.net and geant hosts excepted;
 - only host names that resolve.
+A host with no CRIC entry gets psetf/cric:missing, which turns its "perfSONAR registration" service
+WARN (psetf/site_setup.py), and is listed in the log.
 
 Safety: the mesh index is required (no index, no changes). A host that disappears is
 deleted only after it has been missing for `--delete-after` runs in a row, and no host is
@@ -40,6 +47,7 @@ log = logging.getLogger("psetf")
 FOLDER = "/perfsonar"
 LABEL_PREFIX = "psetf/"
 SKIP_UNREGISTERED = ("es.net", "geant")
+CRIC = "https://wlcg-cric.cern.ch/api/core/service/query/?json&state=ANY&type=PerfSonar"
 # special agents only (the perfsonar special agent), no CheckMK agent, no SNMP
 HOST_TAGS = {"tag_agent": "special-agents", "tag_snmp_ds": "no-snmp"}
 
@@ -50,8 +58,8 @@ def address_family(labels):
     return "ip-v4v6" if v4 and v6 else "ip-v6-only" if v6 else "ip-v4-only"
 
 
-def fetch(url, timeout=120):
-    r = requests.get(url, timeout=timeout, headers={"User-Agent": "psetf-discovery"})
+def fetch(url, timeout=120, verify=True):
+    r = requests.get(url, timeout=timeout, verify=verify, headers={"User-Agent": "psetf-discovery"})
     r.raise_for_status()
     return r.text
 
@@ -66,7 +74,12 @@ def resolve(host):
 
 
 def desired_hosts(mesh_groups, registered, resolver=resolve):
-    """{host: labels} from {MESH: {host: tags}} and {"gocdb"|"osg": {host: tags}}."""
+    """{host: labels} from {MESH: {host: tags}} and {"cric"|"gocdb"|"osg": {host: tags}}.
+
+    "cric" lists every host CRIC knows, with an empty set when none of its entries is active;
+    without "cric" (CRIC unreadable) GOCDB and OSG Topology decide alone and no host gets a
+    psetf/cric label.
+    """
     in_meshes = {}
     for mesh, hosts in mesh_groups.items():
         for host, tags in hosts.items():
@@ -74,9 +87,18 @@ def desired_hosts(mesh_groups, registered, resolver=resolve):
             entry["tags"] |= tags
             entry["meshes"].add(mesh)
 
+    cric = registered.get("cric")
     types, registries = {}, {}
-    for registry, hosts in registered.items():
+    for host, tags in (cric or {}).items():
+        if tags:
+            types[host] = set(tags)
+            registries[host] = {"cric"}
+    for registry, hosts in sorted(registered.items()):
+        if registry == "cric":
+            continue
         for host, tags in hosts.items():
+            if cric is not None and host in cric:
+                continue                    # CRIC is the source of truth for every host it lists
             types.setdefault(host, set()).update(tags)
             registries.setdefault(host, set()).add(registry)
     for host, entry in in_meshes.items():
@@ -99,6 +121,8 @@ def desired_hosts(mesh_groups, registered, resolver=resolve):
         labels.update({LABEL_PREFIX + "mesh/" + m.lower(): "yes"
                        for m in sorted((in_meshes.get(host) or {}).get("meshes", ()))})
         labels.update({LABEL_PREFIX + r: "yes" for r in sorted(registries.get(host, ()))})
+        if cric is not None:
+            labels[LABEL_PREFIX + "cric"] = "yes" if cric.get(host) else "inactive" if host in cric else "missing"
         if ipv4:
             labels[LABEL_PREFIX + "ipv4"] = "yes"
         if ipv6:
@@ -163,12 +187,30 @@ def _save(path, data):
 def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, rediscover_all=False):
     state_dir = config.get("state_dir", "/var/lib/psetf")
     mesh_cache_file = os.path.join(state_dir, "meshes.json")
+    cric_cache_file = os.path.join(state_dir, "cric.json")
     missing_file = os.path.join(state_dir, "missing.json")
 
     index = fetcher(config["mesh_index"])               # required: no index, no changes
     cache = {m: {h: set(t) for h, t in hosts.items()} for m, hosts in _load(mesh_cache_file, {}).items()}
     mesh_groups = sources.meshes(index, fetcher, cache)
     registered = {}
+    cric_url = config.get("cric", CRIC)
+    if cric_url:
+        try:
+            # CRIC's certificate chains to the CERN Root CA, which the system may not trust
+            body = fetcher(cric_url, verify=config["cric_ca_file"]) if config.get("cric_ca_file") \
+                else fetcher(cric_url)
+            registered["cric"] = sources.cric_hosts(body)
+            if not registered["cric"]:
+                raise ValueError("no perfSONAR services in the answer")
+        except Exception as e:  # keep the last good copy: an outage must not flip every host
+            cached = _load(cric_cache_file, None)
+            if cached:
+                log.error("unable to read WLCG CRIC (%s), using its last good copy", e)
+                registered["cric"] = {h: set(t) for h, t in cached.items()}
+            else:
+                registered.pop("cric", None)
+                log.error("unable to read WLCG CRIC (%s) and no saved copy: GOCDB and OSG Topology only", e)
     # GOCDB is asked once per service type, as the ncgx plugin does
     gocdb = config.get("gocdb")
     for name, urls, parse in (("gocdb", [gocdb + "&service_type=" + t for t in sorted(sources.REGISTRY_TYPES)]
@@ -187,6 +229,9 @@ def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, redisc
     log.info("%d meshes, %d hosts in meshes, %d registered, %d to monitor",
              len(mesh_groups), len({h for m in mesh_groups.values() for h in m}),
              len({h for r in registered.values() for h in r}), len(desired))
+    no_cric = sorted(h for h, labels in desired.items() if labels.get(LABEL_PREFIX + "cric") == "missing")
+    if no_cric:
+        log.warning("%d monitored hosts have no WLCG CRIC entry: %s", len(no_cric), " ".join(no_cric))
 
     cmk = cmk or CheckMK(config["api_url"], config["api_user"], _secret(config),
                          verify=config.get("verify_tls", True))
@@ -206,6 +251,8 @@ def run(config, dry_run=False, cmk=None, fetcher=fetch, resolver=resolve, redisc
     cmk.delete_hosts(changes["delete"])
     os.makedirs(state_dir, exist_ok=True)
     _save(mesh_cache_file, mesh_groups)
+    if "cric" in registered:
+        _save(cric_cache_file, registered["cric"])
     _save(missing_file, changes["missing"])
     # services of new hosts, and of hosts whose tags changed (e.g. the agent type)
     rediscover = set(changes["create"]) | {h for h, a in changes["update"].items() if set(a) - {"labels"}}
@@ -237,8 +284,8 @@ def _secret(config):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--config", required=True, help="JSON: mesh_index, gocdb, osg_topology, api_url, api_user, "
-                                                    "api_secret_file, site, state_dir, ...")
+    ap.add_argument("--config", required=True, help="JSON: mesh_index, cric, cric_ca_file, gocdb, osg_topology, "
+                                                    "api_url, api_user, api_secret_file, site, state_dir, ...")
     ap.add_argument("--dry-run", action="store_true", help="compute and print the changes, change nothing")
     ap.add_argument("--rediscover", action="store_true", help="run service discovery on every host, not only new/changed ones")
     ap.add_argument("-v", "--verbose", action="store_true")

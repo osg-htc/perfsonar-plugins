@@ -1,4 +1,4 @@
-"""Where psetf's hosts come from: pSConfig meshes (PWA / pwa-next), GOCDB and OSG Topology.
+"""Where psetf's hosts come from: pSConfig meshes (PWA / pwa-next), WLCG CRIC, GOCDB and OSG Topology.
 
 The parsing is the same as src/etf_ps_plugin.py (the ncgx plugin of the ETF psetf, in tag 1.4.6; retired on
 28 Nov 2026); this copy has no ncgx dependency so CheckMK-based discovery can use it.
@@ -102,4 +102,44 @@ def topology_hosts(xml_text):
             host = (svc.findtext("Details/endpoint") or "").strip().lower() or fqdn
             if host:
                 out.setdefault(host, set()).add(REGISTRY_TYPES[stype])
+    return out
+
+
+def _endpoint_host(endpoint):
+    """'https://Host.example.org:443/x' -> 'host.example.org'"""
+    host = (endpoint or "").strip().lower()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    host = host.split("/", 1)[0]
+    if host.count(":") == 1:                 # host:port (an IPv6 literal has several)
+        host = host.split(":", 1)[0]
+    return host
+
+
+def _cric_active(svc):
+    """A CRIC service counts when it, its status and its site are all active."""
+    return ((svc.get("state") or "").upper() == "ACTIVE"
+            and (svc.get("status") or "").lower() != "disabled"
+            and (svc.get("rcsite_state") or "ACTIVE").upper() == "ACTIVE")
+
+
+def cric_hosts(json_text):
+    """{host: set of 'latency'/'bandwidth'} from WLCG CRIC's perfSONAR services
+    (api/core/service/query/?json&state=ANY&type=PerfSonar).
+
+    Every host CRIC lists is a key, whatever the state of its entries: CRIC is the source of truth,
+    so a host it lists only as disabled or deleted maps to an empty set (registered, not active).
+    """
+    data = json.loads(json_text) if isinstance(json_text, (str, bytes)) else json_text
+    out = {}
+    for svc in data.values():
+        if (svc.get("type") or "PerfSonar") != "PerfSonar":
+            continue
+        host = _endpoint_host(svc.get("endpoint"))
+        if not host:
+            continue
+        tags = out.setdefault(host, set())
+        flavour = (svc.get("flavour") or "").strip().lower()
+        if _cric_active(svc) and flavour in ("latency", "bandwidth"):
+            tags.add(flavour)
     return out

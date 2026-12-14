@@ -43,6 +43,50 @@ def test_registries_are_parsed_by_service_type():
                                                 "real-lat.example.edu": {"latency"}}
 
 
+CRIC = json.dumps({
+    "S-PerfSonar-Latency-lat": {"type": "PerfSonar", "endpoint": "Lat.example.eu", "flavour": "Latency",
+                                "state": "ACTIVE", "status": "production", "rcsite_state": "ACTIVE"},
+    "S-PerfSonar-Bandwidth-cric": {"type": "PerfSonar", "endpoint": "https://cric-bw.example.org:443/",
+                                   "flavour": "Bandwidth", "state": "ACTIVE", "status": None},
+    "S-PerfSonar-Latency-cric": {"type": "PerfSonar", "endpoint": "cric-bw.example.org", "flavour": "Latency",
+                                 "state": "ACTIVE", "status": "DISABLED"},
+    "S-PerfSonar-Bandwidth-bw": {"type": "PerfSonar", "endpoint": "bw.example.edu", "flavour": "Bandwidth",
+                                 "state": "DISABLED", "status": "production"},
+    "S-PerfSonar-Latency-gone": {"type": "PerfSonar", "endpoint": "gone.example.org", "flavour": "Latency",
+                                 "state": "DELETED"},
+    "S-PerfSonar-Latency-site": {"type": "PerfSonar", "endpoint": "closed.example.org", "flavour": "Latency",
+                                 "state": "ACTIVE", "status": "production", "rcsite_state": "DISABLED"}})
+
+
+def test_cric_lists_every_host_with_tags_only_from_active_services():
+    assert sources.cric_hosts(CRIC) == {"lat.example.eu": {"latency"}, "cric-bw.example.org": {"bandwidth"},
+                                        "bw.example.edu": set(), "gone.example.org": set(),
+                                        "closed.example.org": set()}
+
+
+def test_cric_is_the_source_of_truth_and_gocdb_osg_only_a_fallback():
+    meshes = {"US-ATLAS": {"bw.example.edu": {"bandwidth"},            # CRIC: disabled, but in a mesh
+                           "only-mesh.example.org": {"latency"}}}
+    registered = {"cric": sources.cric_hosts(CRIC), "gocdb": sources.gocdb_hosts(GOCDB),
+                  "osg": sources.topology_hosts(TOPOLOGY)}
+    registered["gocdb"]["gone.example.org"] = {"latency"}              # CRIC: deleted; GOCDB is ignored
+    hosts = discovery.desired_hosts(meshes, registered, lambda h: (True, False))
+    assert sorted(hosts) == ["both.example.eu", "bw.example.edu", "cric-bw.example.org", "lat.example.eu",
+                             "only-mesh.example.org", "real-lat.example.edu"]
+    # in CRIC and GOCDB: CRIC's types and label only
+    assert hosts["lat.example.eu"] == {"psetf/latency": "yes", "psetf/cric": "yes", "psetf/ipv4": "yes"}
+    assert hosts["cric-bw.example.org"] == {"psetf/bandwidth": "yes", "psetf/cric": "yes", "psetf/ipv4": "yes"}
+    # CRIC has it disabled; OSG Topology's registration is not used, the mesh keeps it monitored
+    assert hosts["bw.example.edu"] == {"psetf/bandwidth": "yes", "psetf/mesh/us-atlas": "yes",
+                                       "psetf/cric": "inactive", "psetf/ipv4": "yes"}
+    # not in CRIC: the fallback registries, flagged
+    assert hosts["both.example.eu"] == {"psetf/latency": "yes", "psetf/bandwidth": "yes", "psetf/gocdb": "yes",
+                                        "psetf/cric": "missing", "psetf/ipv4": "yes"}
+    assert hosts["real-lat.example.edu"]["psetf/osg"] == "yes" and hosts["real-lat.example.edu"]["psetf/cric"] == "missing"
+    assert hosts["only-mesh.example.org"] == {"psetf/latency": "yes", "psetf/mesh/us-atlas": "yes",
+                                              "psetf/cric": "missing", "psetf/ipv4": "yes"}
+
+
 def test_hosts_and_labels_follow_the_ncgx_plugin_rules():
     meshes = {"US-ATLAS": {"lat.example.eu": {"bandwidth"},          # registered: registry wins
                            "only-lat.example.org": {"latency"},      # unregistered: typed by mesh
@@ -173,3 +217,31 @@ def test_run_end_to_end_with_a_failing_mesh_and_registry(tmp_path):
 
     dry = discovery.run(config, dry_run=True, cmk=FakeCheckMK({}), fetcher=fetcher, resolver=lambda h: (True, False))
     assert sorted(dry["create"]) == ["a.example.org", "both.example.eu", "lat.example.eu"]
+
+
+def test_run_uses_cric_and_keeps_its_last_good_copy(tmp_path, caplog):
+    index = json.dumps([{"include": ["https://pwa.example/pub/config/good"]}])
+    bodies = {"https://pwa.example/pub/config/": index,
+              "https://pwa.example/pub/config/good": template({"L": (["a.example.org"], "latencybg")}, []),
+              "https://cric.example/": CRIC}
+    calls = []
+
+    def fetcher(url, **kw):
+        calls.append((url, kw))
+        if url not in bodies:
+            raise IOError("HTTP 500 for " + url)
+        return bodies[url]
+
+    config = {"mesh_index": "https://pwa.example/pub/config/", "cric": "https://cric.example/",
+              "cric_ca_file": "/etc/cern-root.pem", "site": "psetf", "state_dir": str(tmp_path), "settle_seconds": 0}
+    changes = discovery.run(config, cmk=FakeCheckMK({}), fetcher=fetcher, resolver=lambda h: (True, False))
+    assert ("https://cric.example/", {"verify": "/etc/cern-root.pem"}) in calls
+    assert changes["create"]["a.example.org"]["labels"]["psetf/cric"] == "missing"
+    assert changes["create"]["lat.example.eu"]["labels"]["psetf/cric"] == "yes"
+    assert "have no WLCG CRIC entry: a.example.org" in caplog.text
+    # CRIC down: the saved copy keeps every label as it was
+    del bodies["https://cric.example/"]
+    existing = {h: {"labels": a["labels"], "tag_address_family": a["tag_address_family"],
+                    "tag_agent": a["tag_agent"], "tag_snmp_ds": a["tag_snmp_ds"]} for h, a in changes["create"].items()}
+    again = discovery.run(config, cmk=FakeCheckMK(existing), fetcher=fetcher, resolver=lambda h: (True, False))
+    assert again["create"] == {} and again["update"] == {} and again["missing"] == {}
