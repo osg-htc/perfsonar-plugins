@@ -27,7 +27,7 @@ def _matches(condition, labels):
 def test_every_host_gets_exactly_one_registration_service():
     rules = [r for r in site_setup.RULES if r[0] == "custom_checks"
              and ast.literal_eval(r[2])["service_description"] == site_setup.REGISTRATION_SERVICE]
-    assert len(rules) == 6
+    assert len(rules) == 7
     for labels, state, words in (
             ({"psetf/cric:yes"}, 0, "Registered in WLCG CRIC"),
             ({"psetf/cric:inactive"}, 1, "none of its perfSONAR services is active"),
@@ -35,6 +35,8 @@ def test_every_host_gets_exactly_one_registration_service():
             ({"psetf/cric:missing", "psetf/gocdb:yes", "psetf/osg:yes"}, 1, "only in GOCDB"),
             ({"psetf/cric:missing", "psetf/osg:yes"}, 1, "only in OSG Topology"),
             ({"psetf/cric:missing"}, 1, "Not registered in WLCG CRIC, GOCDB or OSG Topology"),
+            ({"psetf/cric:not-wlcg"}, 0, "not a WLCG host"),
+            ({"psetf/cric:not-wlcg", "psetf/osg:yes"}, 0, "not a WLCG host"),
             (set(), 3, "could not be read"),                         # CRIC unreadable: no psetf/cric label
             ({"psetf/gocdb:yes"}, 3, "could not be read")):
         matching = [r for r in rules if _matches(r[3], labels | {"cmk/site:psetf"})]

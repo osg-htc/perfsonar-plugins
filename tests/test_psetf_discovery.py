@@ -20,7 +20,8 @@ TOPOLOGY = """<ResourceSummary><ResourceGroup><Resources>
    <Service><Name>net.perfSONAR.Bandwidth</Name></Service></Services></Resource>
  <Resource><FQDN>alias.example.edu</FQDN><Services>
    <Service><Name>net.perfSONAR.Latency</Name><Details><endpoint>real-lat.example.edu</endpoint></Details></Service>
-   <Service><Name>XRootD</Name></Service></Services></Resource>
+   <Service><Name>XRootD</Name></Service></Services>
+   <VOOwnership><Ownership><Percent>100</Percent><VO>ATLAS</VO></Ownership></VOOwnership></Resource>
 </Resources></ResourceGroup></ResourceSummary>"""
 
 
@@ -66,13 +67,17 @@ def test_cric_lists_every_host_with_tags_only_from_active_services():
 
 def test_cric_is_the_source_of_truth_and_gocdb_osg_only_a_fallback():
     meshes = {"US-ATLAS": {"bw.example.edu": {"bandwidth"},            # CRIC: disabled, but in a mesh
-                           "only-mesh.example.org": {"latency"}}}
+                           "only-mesh.example.org": {"latency"}},
+              "DUNE": {"dune.example.org": {"latency"}},                # not a WLCG mesh
+              "WLCG-CMS-BANDWIDTH": {"cms.example.org": {"bandwidth"}}}
+    wlcg_osg = set()
     registered = {"cric": sources.cric_hosts(CRIC), "gocdb": sources.gocdb_hosts(GOCDB),
-                  "osg": sources.topology_hosts(TOPOLOGY)}
+                  "osg": sources.topology_hosts(TOPOLOGY, wlcg_osg)}
+    assert wlcg_osg == {"real-lat.example.edu"}                         # ATLAS-owned resource
     registered["gocdb"]["gone.example.org"] = {"latency"}              # CRIC: deleted; GOCDB is ignored
-    hosts = discovery.desired_hosts(meshes, registered, lambda h: (True, False))
-    assert sorted(hosts) == ["both.example.eu", "bw.example.edu", "cric-bw.example.org", "lat.example.eu",
-                             "only-mesh.example.org", "real-lat.example.edu"]
+    hosts = discovery.desired_hosts(meshes, registered, lambda h: (True, False), wlcg_registered=wlcg_osg)
+    assert sorted(hosts) == ["both.example.eu", "bw.example.edu", "cms.example.org", "cric-bw.example.org",
+                             "dune.example.org", "lat.example.eu", "only-mesh.example.org", "real-lat.example.edu"]
     # in CRIC and GOCDB: CRIC's types and label only
     assert hosts["lat.example.eu"] == {"psetf/latency": "yes", "psetf/cric": "yes", "psetf/ipv4": "yes"}
     assert hosts["cric-bw.example.org"] == {"psetf/bandwidth": "yes", "psetf/cric": "yes", "psetf/ipv4": "yes"}
@@ -85,6 +90,14 @@ def test_cric_is_the_source_of_truth_and_gocdb_osg_only_a_fallback():
     assert hosts["real-lat.example.edu"]["psetf/osg"] == "yes" and hosts["real-lat.example.edu"]["psetf/cric"] == "missing"
     assert hosts["only-mesh.example.org"] == {"psetf/latency": "yes", "psetf/mesh/us-atlas": "yes",
                                               "psetf/cric": "missing", "psetf/ipv4": "yes"}
+    assert hosts["cms.example.org"]["psetf/cric"] == "missing"         # WLCG mesh, by pattern
+    # not in CRIC and not WLCG: no warning
+    assert hosts["dune.example.org"]["psetf/cric"] == "not-wlcg"
+    assert hosts["bw.example.edu"]["psetf/cric"] == "inactive"
+    # an OSG Topology host not owned by an LHC VO and in no WLCG mesh
+    plain = discovery.desired_hosts({}, {"cric": {}, "osg": {"osg.example.edu": {"latency"}}},
+                                    lambda h: (True, False))
+    assert plain["osg.example.edu"]["psetf/cric"] == "not-wlcg"
 
 
 def test_hosts_and_labels_follow_the_ncgx_plugin_rules():
@@ -220,9 +233,9 @@ def test_run_end_to_end_with_a_failing_mesh_and_registry(tmp_path):
 
 
 def test_run_uses_cric_and_keeps_its_last_good_copy(tmp_path, caplog):
-    index = json.dumps([{"include": ["https://pwa.example/pub/config/good"]}])
+    index = json.dumps([{"include": ["https://pwa.example/pub/config/wlcg-atlas"]}])
     bodies = {"https://pwa.example/pub/config/": index,
-              "https://pwa.example/pub/config/good": template({"L": (["a.example.org"], "latencybg")}, []),
+              "https://pwa.example/pub/config/wlcg-atlas": template({"L": (["a.example.org"], "latencybg")}, []),
               "https://cric.example/": CRIC}
     calls = []
 
@@ -238,7 +251,7 @@ def test_run_uses_cric_and_keeps_its_last_good_copy(tmp_path, caplog):
     assert ("https://cric.example/", {"verify": "/etc/cern-root.pem"}) in calls
     assert changes["create"]["a.example.org"]["labels"]["psetf/cric"] == "missing"
     assert changes["create"]["lat.example.eu"]["labels"]["psetf/cric"] == "yes"
-    assert "have no WLCG CRIC entry: a.example.org" in caplog.text
+    assert "WLCG hosts have no WLCG CRIC entry: a.example.org" in caplog.text
     # CRIC down: the saved copy keeps every label as it was
     del bodies["https://cric.example/"]
     existing = {h: {"labels": a["labels"], "tag_address_family": a["tag_address_family"],

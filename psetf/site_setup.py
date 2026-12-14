@@ -43,7 +43,7 @@ def labels_condition(*labels):
 
 # WLCG CRIC is the source of truth for perfSONAR hosts (agreed Sept 2026); GOCDB and OSG Topology
 # (formerly OIM) are only the fallback for hosts CRIC does not list. Discovery sets psetf/cric to
-# yes, inactive or missing every 6 h, and psetf/gocdb / psetf/osg when a fallback registration is
+# yes, inactive, missing (a WLCG host) or not-wlcg (no warning) every 6 h, and psetf/gocdb / psetf/osg when a fallback registration is
 # used. Exactly one of these rules gives each host the service (cmk/site:psetf, which every host
 # has, keeps a "not" from being the first condition). The texts go through check_dummy: no "!",
 # ";", "$" or "'".
@@ -60,8 +60,10 @@ REGISTRATION = [
      ("psetf/cric:missing", "psetf/osg:yes", "!psetf/gocdb:yes")),
     ("not registered", 1, "Not registered in WLCG CRIC, GOCDB or OSG Topology (OIM). WLCG sites must register "
      "their perfSONAR hosts in WLCG CRIC", ("psetf/cric:missing", "!psetf/gocdb:yes", "!psetf/osg:yes")),
+    ("not a WLCG host", 0, "Not in WLCG CRIC, and not a WLCG host (no WLCG mesh, GOCDB entry or LHC VO in "
+     "OSG Topology), so WLCG CRIC registration is not required", ("psetf/cric:not-wlcg",)),
     ("CRIC unreadable", 3, "WLCG CRIC could not be read at the last discovery, so the registration is unknown",
-     ("cmk/site:psetf", "!psetf/cric:yes", "!psetf/cric:inactive", "!psetf/cric:missing")),
+     ("cmk/site:psetf", "!psetf/cric:yes", "!psetf/cric:inactive", "!psetf/cric:missing", "!psetf/cric:not-wlcg")),
 ]
 
 
