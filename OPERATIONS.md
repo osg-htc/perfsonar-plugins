@@ -72,9 +72,10 @@ cmk -I HOST && cmk -O
 
 Every 5 minutes the site's cron runs the exporter. It sends the `meta` and `status` documents to `ps-collection.atlas-ml.org`, which fills `ps_meta` and `ps_status`.
 
-- **Is it sending?** `tail var/log/psetf-exporter.log` shows a line per run, for example `sent 12 documents (0 meta, 12 status)`. A traceback means the run failed; the next run retries everything, so nothing is lost.
+- **Is it sending?** `tail var/log/psetf-exporter.log` shows a line per run, for example `sent 12 documents (0 meta, 12 status)`. A traceback means the run failed, and the next run tries again. Each host's toolkit summary is kept until it is sent. A host's status is only its latest pScheduler result, so a long outage leaves a gap in `ps_status`.
+- **"redirects to …" in the log:** the collector moved, for example from http to https. Put the new address in `ls_uri` in `etc/psetf/exporter.json`. The exporter does not follow redirects, because requests resends a redirected PUT without its body and the collector then answers 500.
 - **What would it send?** `python3 -m cmk_addons.plugins.perfsonar.lib.exporter --dry-run | head`. It prints the documents and changes nothing.
-- **Configuration:** `etc/psetf/exporter.json`. Mode `send` on the production psetf only.
+- **Configuration:** `etc/psetf/exporter.json`. Mode `send` on the production psetf only. `ls_uri` defaults to `https://ps-collection.atlas-ml.org`.
 - **Don't run it by hand with `--mode file` on the production psetf.** That marks the documents as delivered, but writes them to a file, so the collector never gets them. Use `--dry-run`.
 
 The `meta` documents come from the agent's copies of each host's toolkit summary, in `var/psetf/summaries/HOST.json`. Each host's is sent once a day.

@@ -1,7 +1,7 @@
 """psetf exporter: the analytics documents, from CheckMK (replaces n-stream).
 
 Sends, as n-stream did, one JSON document per HTTP PUT to the Logstash collector
-(http://ps-collection.atlas-ml.org, which fills the ps_meta and ps_status indices read by the
+(https://ps-collection.atlas-ml.org, which fills the ps_meta and ps_status indices read by the
 sand-ci analytics: AlarmsAndAlerts, ps-dash, triage_dashboard):
 
   type "meta"    the toolkit summary of each host, once a day per host (check_ps sent it when its
@@ -14,7 +14,7 @@ sand-ci analytics: AlarmsAndAlerts, ps-dash, triage_dashboard):
 Runs inside the CheckMK site (site cron, every 5 minutes). Configuration, all optional:
 $OMD_ROOT/etc/psetf/exporter.json
   {"mode": "file" | "send",                      default "file": write documents to "output"
-   "ls_uri": "http://ps-collection.atlas-ml.org", "output": "$OMD_ROOT/var/psetf/exporter-out.jsonl",
+   "ls_uri": "https://ps-collection.atlas-ml.org", "output": "$OMD_ROOT/var/psetf/exporter-out.jsonl",
    "measurement_agent": "psetf.aglt2.org", "meta_every": 86400}
 Only "send" reaches the collector, and only the production psetf uses it; any other site stays on "file",
 so the analytics see no duplicates.
@@ -33,7 +33,7 @@ import requests
 
 log = logging.getLogger("psetf.exporter")
 
-DEFAULTS = {"mode": "file", "ls_uri": "http://ps-collection.atlas-ml.org", "measurement_agent": "psetf.aglt2.org",
+DEFAULTS = {"mode": "file", "ls_uri": "https://ps-collection.atlas-ml.org", "measurement_agent": "psetf.aglt2.org",
             "meta_every": 86400, "meta_destination": "/exchange/osg.status.raw/perfsonar.summary.meta"}
 PSCHEDULER_SERVICE = "perfSONAR services: pscheduler"
 # the fields n-stream's status documents carried; the check also reports more (from the perfSONAR
@@ -220,7 +220,14 @@ def deliver(docs, config, session=requests):
     if config["mode"] == "send":
         headers = {"content-type": "application/json"}
         for doc in docs:
-            r = session.put(config["ls_uri"], headers=headers, data=json.dumps(doc), timeout=60)
+            # no redirects: requests resends a 301/302 without the body, and the collector then
+            # answers 500 (http -> https on the UChicago gateway since 11 Dec 2026)
+            r = session.put(config["ls_uri"], headers=headers, data=json.dumps(doc), timeout=60,
+                            allow_redirects=False)
+            if r.is_redirect:
+                raise requests.exceptions.HTTPError(
+                    "%s redirects to %s: set ls_uri in etc/psetf/exporter.json to the new address"
+                    % (config["ls_uri"], r.headers.get("location")), response=r)
             r.raise_for_status()
     else:
         with open(config["output"], "a") as f:
