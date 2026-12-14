@@ -3,7 +3,7 @@
 psetf monitors the WLCG/OSG perfSONAR hosts at https://psetf.aglt2.org/psetf/. It runs on CheckMK 2.5 Community, from this repository:
 
 - **`cmk_addons/plugins/perfsonar`:** the CheckMK extension package `psetf_perfsonar`, with the special agent, the checks, the pScheduler diags check and the analytics exporter;
-- **`psetf/`:** host discovery (pSConfig meshes, GOCDB, OSG Topology) and the site rules;
+- **`psetf/`:** host discovery (pSConfig meshes; WLCG CRIC, with GOCDB and OSG Topology as fallback) and the site rules;
 - **`deploy/`:** `install-site.sh`, which installs the package into a site, and in `deploy/psetf/` copies of the files that run psetf on its host;
 - **`packaging/`:** builds the package (`.mkp`);
 - **`tests/`:** run with `python3 -m pytest -q tests`.

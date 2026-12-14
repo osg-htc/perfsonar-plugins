@@ -87,6 +87,9 @@ class CheckMK(object):
                    json={"value_raw": value_raw, "properties": ext.get("properties") or {},
                          "conditions": ext.get("conditions") or {}})
 
+    def delete_rule(self, rule_id):
+        self._call("DELETE", "/objects/rule/%s" % rule_id, expect=(200, 204))
+
     # service discovery
     def discover_services(self, hosts, wait=1800):
         """Bulk service discovery (add new, remove vanished, refresh labels) and wait for it."""
