@@ -144,6 +144,72 @@ def test_meshes_accepts_a_dns_name_of_the_host():
     assert checks.check_meshes(section)[0][:2] == (checks.OK, "Auto-URL configured correctly")
 
 
+ALIAS_URL = "https://psconfig.opensciencegrid.org/pub/auto/perfsonar-1.example.org"
+OWN_URL = "https://psconfig.opensciencegrid.org/pub/auto/ps.example.org"
+
+
+def alias_section(auto_tasks=None):
+    """Monitored as ps.example.org (a CNAME), subscribed under the CNAME's target perfsonar-1.example.org."""
+    section = section_ok(dict(SUMMARY, templates=[ALIAS_URL]))
+    section["names"] = ["perfsonar-1.example.org"]
+    if auto_tasks is not None:
+        section["auto_tasks"] = auto_tasks
+    return section
+
+
+def test_meshes_warns_when_the_alias_auto_url_is_empty():
+    state, summary, details, _m = checks.check_meshes(alias_section({ALIAS_URL: 0, OWN_URL: 4}))[0]
+    assert state == checks.WARN
+    assert summary == "Auto-URL is for perfsonar-1.example.org, which has no tasks: the host runs no tests of its own"
+    assert "Use its own auto-URL instead: %s (4 tasks)" % OWN_URL in details
+    # tests under the alias, or no count (unreadable, or an older agent): as before
+    state, summary, details, _m = checks.check_meshes(alias_section({ALIAS_URL: 7, OWN_URL: 0}))[0]
+    assert (state, summary) == (checks.OK, "Auto-URL configured correctly")
+    assert details.startswith("Subscribed as perfsonar-1.example.org (7 tasks)")
+    assert checks.check_meshes(alias_section({ALIAS_URL: None}))[0][0] == checks.OK
+    assert checks.check_meshes(alias_section())[0][0] == checks.OK
+    # its own auto-URL next to the alias: fine
+    both = alias_section({ALIAS_URL: 0})
+    both["data"] = dict(both["data"], templates=[ALIAS_URL, OWN_URL])
+    assert checks.check_meshes(both)[0][:2] == (checks.OK, "Auto-URL configured correctly")
+
+
+def test_auto_url_helpers():
+    assert checks.auto_url_name(ALIAS_URL) == "perfsonar-1.example.org"
+    assert checks.auto_url_name("psconfig.opensciencegrid.org/pub/auto/PS.example.org/") == "ps.example.org"
+    assert checks.auto_url_name("https://example.com/pub/auto/ps.example.org") is None
+    assert checks.auto_url_name("https://psconfig.opensciencegrid.org/pub/config/wlcg") is None
+    assert checks.auto_url_for(ALIAS_URL, "ps.example.org") == OWN_URL
+
+
+def auto_pages(alias_tasks, own_tasks):
+    summary = dict(SUMMARY, templates=[ALIAS_URL])
+    p = pages(summary)
+    p["/pub/auto/perfsonar-1.example.org"] = json.dumps({"tasks": {"t%d" % i: {} for i in range(alias_tasks)}})
+    p["/pub/auto/ps.example.org"] = json.dumps({"tasks": {"t%d" % i: {} for i in range(own_tasks)}})
+    return p, summary
+
+
+def test_agent_counts_tasks_only_for_a_host_subscribed_under_another_name(tmp_path):
+    p, _summary = auto_pages(0, 4)
+    agent.dns_names = lambda h, a: ["perfsonar-1.example.org"]
+    session = FakeSession(p)
+    buf = io.StringIO()
+    agent.target = lambda h: "192.0.2.10"
+    agent.main(["ps.example.org", "--spool", str(tmp_path)], out=buf, session=session)
+    s = sections(buf.getvalue())
+    assert s["perfsonar_summary"]["auto_tasks"] == {ALIAS_URL: 0, OWN_URL: 4}
+    assert checks.check_meshes(s["perfsonar_summary"])[0][0] == checks.WARN
+    # subscribed under the monitored name: nothing fetched, nothing added
+    calls = len(session.calls)
+    plain = section_ok()
+    assert agent.alias_auto_tasks("ps.example.org", plain, None, session) == {}
+    assert len(session.calls) == calls
+    # unreadable auto-URL: no count
+    assert agent.alias_auto_tasks("ps.example.org", alias_section(), None, FakeSession({}, down=True)) == \
+        {ALIAS_URL: None, OWN_URL: None}
+
+
 def test_a_slow_toolkit_is_not_unreachable():
     class Slow(FakeSession):
         def get(self, url, timeout=None, headers=None, verify=None):

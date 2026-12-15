@@ -41,6 +41,8 @@ import time
 import requests
 from requests.adapters import HTTPAdapter
 
+from . import checks
+
 try:  # urllib3 >= 1.26 / 2.x
     from urllib3.exceptions import InsecureRequestWarning
     requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
@@ -57,6 +59,7 @@ EXPORTER_PATH = "/perfsonar_host_exporter/"   # perfsonar-host-metrics, perfSONA
 # only after 60 s (QMUL, TRIUMF, Nov 2026) while the pScheduler API answers in < 1 s. A healthy exporter
 # answers in about 1 s, so give it 15 s and leave the rest of the deadline to the API fallback.
 EXPORTER_TIMEOUT = 15
+AUTO_TIMEOUT = 10     # seconds for one pSConfig auto-URL (only for hosts subscribed under another name)
 # node_exporter (package prometheus-node-exporter), proxied by the toolkit's Apache. Only the
 # collectors psetf uses: about 54 KB instead of 136 KB per host.
 NODE_PATH = ("/node_exporter/metrics?collect[]=systemd&collect[]=timex&collect[]=filesystem&collect[]=meminfo"
@@ -385,6 +388,38 @@ def dns_names(host, address):
     return sorted(n for n in names if n and n != host)
 
 
+def auto_task_count(url, session=requests, budget=None):
+    """How many tasks a pSConfig auto-URL holds, or None when it cannot be read."""
+    left = min(AUTO_TIMEOUT, budget.left()) if budget else AUTO_TIMEOUT
+    if left < 1:
+        return None
+    try:
+        r = session.get(url, timeout=(min(CONNECT_TIMEOUT, left), left), headers={}, verify=False)
+        r.raise_for_status()
+        return len(json.loads(r.text).get("tasks") or {})
+    except (requests.exceptions.RequestException, ValueError, AttributeError):
+        return None
+
+
+def alias_auto_tasks(host, summary, exporter, session=requests, budget=None):
+    """Task counts of the auto-URLs a host subscribes to under another of its DNS names, and of its own
+    auto-URL on the same server. Empty (and nothing fetched) when it subscribes under its monitored
+    name, as nearly every host does. A host listed in the meshes by one name whose agent asks under
+    another (a CNAME's target, its reverse name) gets an empty configuration and tests nothing itself."""
+    configured = checks.configured_meshes(summary, exporter)
+    if not isinstance(configured, list):
+        return {}
+    names = checks.host_names(summary)
+    found = [(url, checks.auto_url_name(url)) for url in configured]
+    if any(name == host for _url, name in found):
+        return {}
+    urls = []
+    for url, name in found:
+        if name and name != host and name in names:
+            urls += [url, checks.auto_url_for(url, host)]
+    return {url: auto_task_count(url, session, budget) for url in dict.fromkeys(urls)}
+
+
 def spool(directory, host, section):
     if not (directory and section.get("ok")):
         return
@@ -427,6 +462,9 @@ def main(argv=None, out=sys.stdout, session=None):
         node = node_job.result()
     summary["names"] = dns_names(host, address)
     summary["address"] = address
+    auto_tasks = alias_auto_tasks(host, summary, exporter, session, budget)
+    if auto_tasks:
+        summary["auto_tasks"] = auto_tasks
     out.write("<<<perfsonar_summary:sep(0)>>>\n%s\n" % json.dumps(summary, sort_keys=True))
     out.write("<<<perfsonar_pscheduler:sep(0)>>>\n%s\n" % json.dumps(pscheduler, sort_keys=True))
     out.write("<<<perfsonar_exporter:sep(0)>>>\n%s\n" % json.dumps(exporter, sort_keys=True))
