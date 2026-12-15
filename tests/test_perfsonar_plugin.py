@@ -161,7 +161,12 @@ def test_meshes_warns_when_the_alias_auto_url_is_empty():
     state, summary, details, _m = checks.check_meshes(alias_section({ALIAS_URL: 0, OWN_URL: 4}))[0]
     assert state == checks.WARN
     assert summary == "Auto-URL is for perfsonar-1.example.org, which has no tasks: the host runs no tests of its own"
+    assert "The meshes list the host as ps.example.org, not perfsonar-1.example.org" in details
     assert "Use its own auto-URL instead: %s (4 tasks)" % OWN_URL in details
+    # no tasks under either name: the host is in no mesh, not wrongly subscribed
+    state, summary, details, _m = checks.check_meshes(alias_section({ALIAS_URL: 0, OWN_URL: 0}))[0]
+    assert (state, summary) == (checks.OK, "Auto-URL configured correctly") and "in no mesh" in details
+    assert checks.check_meshes(alias_section({ALIAS_URL: 0, OWN_URL: None}))[0][0] == checks.OK
     # tests under the alias, or no count (unreadable, or an older agent): as before
     state, summary, details, _m = checks.check_meshes(alias_section({ALIAS_URL: 7, OWN_URL: 0}))[0]
     assert (state, summary) == (checks.OK, "Auto-URL configured correctly")
@@ -205,6 +210,9 @@ def test_agent_counts_tasks_only_for_a_host_subscribed_under_another_name(tmp_pa
     plain = section_ok()
     assert agent.alias_auto_tasks("ps.example.org", plain, None, session) == {}
     assert len(session.calls) == calls
+    # a name the pSConfig server does not know (404): no tasks
+    assert agent.alias_auto_tasks("ps.example.org", alias_section(), None, FakeSession({})) == \
+        {ALIAS_URL: 0, OWN_URL: 0}
     # unreadable auto-URL: no count
     assert agent.alias_auto_tasks("ps.example.org", alias_section(), None, FakeSession({}, down=True)) == \
         {ALIAS_URL: None, OWN_URL: None}

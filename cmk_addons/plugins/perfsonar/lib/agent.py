@@ -389,12 +389,15 @@ def dns_names(host, address):
 
 
 def auto_task_count(url, session=requests, budget=None):
-    """How many tasks a pSConfig auto-URL holds, or None when it cannot be read."""
+    """How many tasks a pSConfig auto-URL holds (0 when the server does not know the name: 404),
+    or None when it cannot be read."""
     left = min(AUTO_TIMEOUT, budget.left()) if budget else AUTO_TIMEOUT
     if left < 1:
         return None
     try:
         r = session.get(url, timeout=(min(CONNECT_TIMEOUT, left), left), headers={}, verify=False)
+        if r.status_code == 404:
+            return 0
         r.raise_for_status()
         return len(json.loads(r.text).get("tasks") or {})
     except (requests.exceptions.RequestException, ValueError, AttributeError):

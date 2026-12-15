@@ -175,20 +175,23 @@ def check_meshes(section, config_hosts=CONFIG_HOSTS, exporter=None):
         return [(OK, "Auto-URL configured correctly", listing, [])]
     if matched:
         # subscribed under another DNS name of the host (a CNAME target, the reverse name): fine when the
-        # meshes list the host by that name, but if they list it by the monitored name, that auto-URL is
-        # empty and the host runs no tests of its own (KIT, Dec 2026)
+        # meshes list the host by that name. When they list it by the monitored name instead, the other
+        # auto-URL is empty and the host runs no tests of its own while every check is green (KIT, Dec 2026)
         counts = (section or {}).get("auto_tasks") or {}
         for url, name in matched:
             if counts.get(url) != 0:
                 note = "" if counts.get(url) is None else " (%s)" % count(counts[url], "task")
                 return [(OK, "Auto-URL configured correctly",
                          "Subscribed as %s%s\n%s" % (name, note, listing), [])]
-        url, name = matched[0]
         own = auto_url_for(url, host)
-        own_note = "" if counts.get(own) is None else " (%s)" % count(counts[own], "task")
-        return [(WARN, "Auto-URL is for %s, which has no tasks: the host runs no tests of its own" % name,
-                 "The meshes do not list the host as %s. Use its own auto-URL instead: %s%s\n%s\n%s"
-                 % (name, own, own_note, listing, DOCS), [])]
+        if counts.get(own):
+            return [(WARN, "Auto-URL is for %s, which has no tasks: the host runs no tests of its own" % name,
+                     "The meshes list the host as %s, not %s. Use its own auto-URL instead: %s (%s)\n%s\n%s"
+                     % (host, name, own, count(counts[own], "task"), listing, DOCS), [])]
+        # no tasks under either name: the host is in no mesh, which is not the subscription's fault
+        return [(OK, "Auto-URL configured correctly",
+                 "Subscribed as %s (no tasks under that name or as %s: the host is in no mesh)\n%s"
+                 % (name, host, listing), [])]
     for url in configured:
         if "grid-deployment.web.cern.ch" in url:
             return [(CRIT, "Static/old URLs found in the mesh config", listing + "\n" + DOCS, [])]
