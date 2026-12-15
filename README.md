@@ -25,7 +25,7 @@ Each host gets these services. Their names are those of the former ETF checks, s
 | perfSONAR json summary | the toolkit summary answers; versions |
 | perfSONAR services: http/https | the toolkit web services |
 | perfSONAR services: pscheduler | pScheduler statistics: runs pending, failed, missed and so on |
-| perfSONAR configuration: meshes | the host's pSConfig remotes; it should have a central mesh configuration |
+| perfSONAR configuration: meshes | the host's pSConfig remotes; it should have a central mesh configuration. A host subscribed under another of its DNS names (a CNAME's target, its reverse name) WARNs when that auto-URL has no tasks but its own has: the meshes list it by its own name, so it runs no tests of its own |
 | perfSONAR configuration: pSConfig agent | the agent runs and fetches its configuration |
 | perfSONAR registration: Lookup Service | informational: whether the host is registered in the Lookup Service |
 | perfSONAR hardware check | CPU, memory, NIC speed and MTU |

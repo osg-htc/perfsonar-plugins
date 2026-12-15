@@ -119,31 +119,79 @@ def _is_ip(text):
         return False
 
 
-def check_meshes(section, config_hosts=CONFIG_HOSTS, exporter=None):
-    data = _data(section) or {}
+AUTO_PATH = "/pub/auto/"
+
+
+def auto_url_name(url, config_hosts=CONFIG_HOSTS):
+    """The host name an auto-URL asks for (".../pub/auto/<name>" on a pSConfig server, or by IP), else None."""
+    parts = urlsplit(url if "://" in url else "https://" + url)
+    path = parts.path.rstrip("/")
+    if AUTO_PATH not in path or not (parts.hostname in config_hosts or _is_ip(parts.hostname or "")):
+        return None
+    return path[path.rindex(AUTO_PATH) + len(AUTO_PATH):].strip().lower() or None
+
+
+def auto_url_for(url, name):
+    """The same auto-URL, asking for `name`."""
+    parts = urlsplit(url if "://" in url else "https://" + url)
+    path = parts.path.rstrip("/")
+    return "%s://%s%s%s" % (parts.scheme, parts.netloc, path[:path.rindex(AUTO_PATH) + len(AUTO_PATH)], name)
+
+
+def configured_meshes(section, exporter=None):
+    """The pSConfig URLs the host uses: from the exporter's pScheduler agent, else the toolkit summary.
+    None when unreadable; "masked" when neither the exporter nor the summary answered."""
     view = exporter_view(exporter)
     if view is not None and "pscheduler" in view["psconfig"]:
-        # the URLs the pSConfig pScheduler agent actually uses (exporter), else the toolkit summary's
-        configured = view["psconfig"]["pscheduler"]["remotes"]
-    elif _data(section) is None:
+        return view["psconfig"]["pscheduler"]["remotes"]
+    data = _data(section)
+    if data is None:
+        return "masked"
+    return data.get("templates" if "templates" in data else "meshes")
+
+
+def host_names(section):
+    """The monitored name and the host's other DNS names (canonical, reverse, the toolkit's external name)."""
+    data = _data(section) or {}
+    names = {(section or {}).get("host", ""), ((data.get("external_address") or {}).get("dns_name") or "").strip().lower()}
+    names |= set((section or {}).get("names") or [])     # DNS names of the host (canonical, reverse), from the agent
+    return names - {""}
+
+
+def check_meshes(section, config_hosts=CONFIG_HOSTS, exporter=None):
+    configured = configured_meshes(section, exporter)
+    if configured == "masked":
         return [(UNKNOWN, "Masked by perfSONAR json summary", "", [])]
-    else:
-        configured = data.get("templates" if "templates" in data else "meshes")
     if configured is None:
         return [(CRIT, "Unable to parse mesh configuration", DOCS, [])]
     if not configured:
         return [(CRIT, "No meshes configured", DOCS, [])]
     host = (section or {}).get("host", "")
-    names = {host, ((data.get("external_address") or {}).get("dns_name") or "").strip().lower()}
-    names |= set((section or {}).get("names") or [])     # DNS names of the host (canonical, reverse), from the agent
-    names -= {""}
+    names = host_names(section)
     listing = "Configured: " + ", ".join(configured)
-    for url in configured:
-        parts = urlsplit(url if "://" in url else "https://" + url)
-        path = parts.path.rstrip("/")
-        if any(path.endswith("/pub/auto/" + n) for n in names) and \
-                (parts.hostname in config_hosts or _is_ip(parts.hostname or "")):
-            return [(OK, "Auto-URL configured correctly", listing, [])]
+    matched = [(url, auto_url_name(url, config_hosts)) for url in configured]
+    matched = [(url, name) for url, name in matched if name in names]
+    if any(name == host for _url, name in matched) or (matched and not host):
+        return [(OK, "Auto-URL configured correctly", listing, [])]
+    if matched:
+        # subscribed under another DNS name of the host (a CNAME target, the reverse name): fine when the
+        # meshes list the host by that name. When they list it by the monitored name instead, the other
+        # auto-URL is empty and the host runs no tests of its own while every check is green (KIT, Dec 2026)
+        counts = (section or {}).get("auto_tasks") or {}
+        for url, name in matched:
+            if counts.get(url) != 0:
+                note = "" if counts.get(url) is None else " (%s)" % count(counts[url], "task")
+                return [(OK, "Auto-URL configured correctly",
+                         "Subscribed as %s%s\n%s" % (name, note, listing), [])]
+        own = auto_url_for(url, host)
+        if counts.get(own):
+            return [(WARN, "Auto-URL is for %s, which has no tasks: the host runs no tests of its own" % name,
+                     "The meshes list the host as %s, not %s. Use its own auto-URL instead: %s (%s)\n%s\n%s"
+                     % (host, name, own, count(counts[own], "task"), listing, DOCS), [])]
+        # no tasks under either name: the host is in no mesh, which is not the subscription's fault
+        return [(OK, "Auto-URL configured correctly",
+                 "Subscribed as %s (no tasks under that name or as %s: the host is in no mesh)\n%s"
+                 % (name, host, listing), [])]
     for url in configured:
         if "grid-deployment.web.cern.ch" in url:
             return [(CRIT, "Static/old URLs found in the mesh config", listing + "\n" + DOCS, [])]
